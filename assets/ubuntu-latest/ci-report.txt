@@ -1,5 +1,5 @@
 === ed25519-cert-tool CI Verification Report ===
-Commit: d861bdb182194c1463697d6e9b4de604b38f37d1
+Commit: 3150fe2f097d4e7ea1db77c19e9c66cc90e13b94
 Runner: ubuntu-latest
 
 --- OpenSSL Key Generation & X.509 Certificate ---
@@ -7,41 +7,41 @@ OpenSSL 3.5.5 27 Jan 2026 (Library: OpenSSL 3.5.5 27 Jan 2026)
 $ openssl genpkey -algorithm Ed25519 -out /tmp/ci-ed25519-ca.key
 ED25519 Public-Key:
 pub:
-    53:06:f7:69:00:ee:b8:e0:ec:ed:85:70:c4:a8:cc:
-    ab:82:9c:60:1f:c0:96:de:84:dd:07:48:8c:25:ca:
-    f1:5b
+    b2:8b:00:01:68:a0:3b:7c:b9:da:66:5a:33:f5:bb:
+    eb:06:57:54:23:58:3d:6c:8c:c2:aa:d7:11:b8:91:
+    d5:53
 $ openssl req -new -x509 -key /tmp/ci-ed25519-ca.key -out /tmp/ci-ed25519-ca.pem -days 365 -subj "/CN=CI-Ed25519-Root-CA" -addext "basicConstraints=critical,CA:TRUE"
 Certificate:
     Data:
         Version: 3 (0x2)
         Serial Number:
-            51:b5:92:c7:ef:05:27:b6:5a:23:e0:be:ae:56:6e:ab:eb:c3:b6:cc
+            13:cf:5b:43:da:b0:ee:d9:dd:97:6c:dd:5f:a6:52:19:c7:e1:54:f4
         Signature Algorithm: ED25519
         Issuer: CN=CI-Ed25519-Root-CA
         Validity
-            Not Before: Dec  9 20:56:37 2026 GMT
-            Not After : Dec  9 20:56:37 2027 GMT
+            Not Before: Dec  9 21:11:54 2026 GMT
+            Not After : Dec  9 21:11:54 2027 GMT
         Subject: CN=CI-Ed25519-Root-CA
         Subject Public Key Info:
             Public Key Algorithm: ED25519
                 ED25519 Public-Key:
                 pub:
-                    53:06:f7:69:00:ee:b8:e0:ec:ed:85:70:c4:a8:cc:
-                    ab:82:9c:60:1f:c0:96:de:84:dd:07:48:8c:25:ca:
-                    f1:5b
+                    b2:8b:00:01:68:a0:3b:7c:b9:da:66:5a:33:f5:bb:
+                    eb:06:57:54:23:58:3d:6c:8c:c2:aa:d7:11:b8:91:
+                    d5:53
         X509v3 extensions:
             X509v3 Subject Key Identifier: 
-                49:3C:43:17:B0:F6:1B:2D:24:CB:0A:0B:18:CA:51:C3:A2:02:F9:FE
+                C1:55:3B:BE:03:C1:DC:8A:50:46:48:74:FC:89:0B:24:09:10:A5:FD
             X509v3 Authority Key Identifier: 
-                49:3C:43:17:B0:F6:1B:2D:24:CB:0A:0B:18:CA:51:C3:A2:02:F9:FE
+                C1:55:3B:BE:03:C1:DC:8A:50:46:48:74:FC:89:0B:24:09:10:A5:FD
             X509v3 Basic Constraints: critical
                 CA:TRUE
     Signature Algorithm: ED25519
     Signature Value:
-        3a:cc:11:a0:19:92:4e:3e:6c:4a:ee:08:c1:49:e4:35:8a:2f:
-        97:f9:69:b7:28:18:8d:d6:51:ba:58:5b:e3:ac:f6:45:1e:25:
-        96:75:86:5d:d7:6b:41:73:78:40:23:40:e1:c2:a0:f9:63:c3:
-        b0:0c:26:87:b1:a5:11:7b:d8:06
+        45:7a:bd:7d:d4:e5:6d:0c:94:e6:56:f4:a3:5c:82:19:a9:d9:
+        22:af:ff:53:d5:a9:d5:92:89:29:8a:de:08:d8:d6:58:f3:c4:
+        c9:2f:6c:df:7d:ae:23:d4:19:86:a1:83:a3:47:77:6f:d7:34:
+        68:f1:c9:70:c8:c9:dd:2f:1b:0c
 
 --- prove-math ---
 PASS: B in E(F_p), [l]B == O, and RFC 8032 compression verified (simd=x86_64-avx2).
