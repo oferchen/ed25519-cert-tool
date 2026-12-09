@@ -327,7 +327,18 @@ impl Scalar {
     }
 
     /// Constant-time reduction of any little-endian byte slice modulo `l`.
+    ///
+    /// Uses constant-time 512-bit Barrett reduction when `bytes.len() <= 64`.
     pub fn from_bytes_le_mod_order(bytes: &[u8]) -> Self {
+        if bytes.len() <= 64 {
+            let mut buf = [0u8; 64];
+            buf[..bytes.len()].copy_from_slice(bytes);
+            let mut limbs = [0u64; 8];
+            for (i, slot) in limbs.iter_mut().enumerate() {
+                *slot = u64::from_le_bytes(buf[i * 8..(i + 1) * 8].try_into().unwrap());
+            }
+            return Self::reduce_512_mod_l(limbs);
+        }
         let mut acc = Self::ZERO;
         for &byte in bytes.iter().rev() {
             for bit_idx in (0..8).rev() {
@@ -338,6 +349,83 @@ impl Scalar {
             }
         }
         acc
+    }
+
+    #[inline(always)]
+    fn ct_sub_l_if_ge(a: [u64; 4]) -> [u64; 4] {
+        let (reduced, borrow) = Self::sub_l(a);
+        let mask = 0u64.wrapping_sub(borrow & 1);
+        [
+            reduced[0] ^ (mask & (reduced[0] ^ a[0])),
+            reduced[1] ^ (mask & (reduced[1] ^ a[1])),
+            reduced[2] ^ (mask & (reduced[2] ^ a[2])),
+            reduced[3] ^ (mask & (reduced[3] ^ a[3])),
+        ]
+    }
+
+    /// Constant-time 512-bit Barrett reduction modulo `l` using `mu = floor(2^512 / l)`.
+    fn reduce_512_mod_l(x: [u64; 8]) -> Self {
+        const MU_LIMBS: [u64; 5] = [
+            0xed9ce5a30a2c131b,
+            0x2106215d086329a7,
+            0xffffffffffffffeb,
+            0xffffffffffffffff,
+            0xf,
+        ];
+
+        // q1 = x >> 252
+        let q1 = [
+            (x[3] >> 60) | (x[4] << 4),
+            (x[4] >> 60) | (x[5] << 4),
+            (x[5] >> 60) | (x[6] << 4),
+            (x[6] >> 60) | (x[7] << 4),
+            x[7] >> 60,
+        ];
+
+        // q2 = q1 * MU_LIMBS (5x5 -> 10 limbs)
+        let mut q2 = [0u64; 10];
+        for i in 0..5 {
+            let mut carry = 0u128;
+            for j in 0..5 {
+                let prod = (q1[i] as u128) * (MU_LIMBS[j] as u128) + (q2[i + j] as u128) + carry;
+                q2[i + j] = prod as u64;
+                carry = prod >> 64;
+            }
+            q2[i + 5] = carry as u64;
+        }
+
+        // q3 = (q2 >> 260) mod 2^256
+        let q3 = [
+            (q2[4] >> 4) | (q2[5] << 60),
+            (q2[5] >> 4) | (q2[6] << 60),
+            (q2[6] >> 4) | (q2[7] << 60),
+            (q2[7] >> 4) | (q2[8] << 60),
+        ];
+
+        // ql_low = (q3 * L_LIMBS) mod 2^256
+        let mut ql = [0u64; 4];
+        for i in 0..4 {
+            let mut carry = 0u128;
+            for j in 0..(4 - i) {
+                let prod = (q3[i] as u128) * (L_LIMBS[j] as u128) + (ql[i + j] as u128) + carry;
+                ql[i + j] = prod as u64;
+                carry = prod >> 64;
+            }
+        }
+
+        // r = (x[0..4] - ql) mod 2^256
+        let mut r = [0u64; 4];
+        let mut borrow = 0u64;
+        for i in 0..4 {
+            let (d1, b1) = x[i].overflowing_sub(ql[i]);
+            let (d2, b2) = d1.overflowing_sub(borrow);
+            r[i] = d2;
+            borrow = (b1 | b2) as u64;
+        }
+
+        r = Self::ct_sub_l_if_ge(r);
+        r = Self::ct_sub_l_if_ge(r);
+        Self(r)
     }
 
     /// RFC 8032 Section 5.1.5 bit-clamped 32-byte scalar derivation.
@@ -388,16 +476,19 @@ impl Scalar {
         Self::ct_select(&Self(reduced), &Self(sum), use_sum)
     }
 
-    /// Constant-time modular multiplication `(self * rhs) mod l`.
+    /// Constant-time modular multiplication `(self * rhs) mod l` via Barrett reduction.
     pub fn mul(&self, rhs: &Self) -> Self {
-        let mut acc = Self::ZERO;
-        for i in (0..256).rev() {
-            acc = acc.add(&acc);
-            let bit = (rhs.0[i / 64] >> (i % 64)) & 1;
-            let sum = acc.add(self);
-            acc = Self::ct_select(&acc, &sum, bit);
+        let mut prod = [0u64; 8];
+        for i in 0..4 {
+            let mut carry = 0u128;
+            for j in 0..4 {
+                let p = (self.0[i] as u128) * (rhs.0[j] as u128) + (prod[i + j] as u128) + carry;
+                prod[i + j] = p as u64;
+                carry = p >> 64;
+            }
+            prod[i + 4] = carry as u64;
         }
-        acc
+        Self::reduce_512_mod_l(prod)
     }
 
     /// Constant-time modular negation `(-self) mod l`.

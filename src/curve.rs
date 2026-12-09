@@ -59,16 +59,19 @@ impl ExtendedPoint {
     };
 
     pub fn base_point() -> Self {
-        let mut y_bytes = FieldElement::from_u64(4)
-            .mul(FieldElement::from_u64(5).inv())
-            .to_bytes();
-        y_bytes[31] &= 0x7F;
-        Self::decode(&y_bytes).expect("valid RFC 8032 base point")
+        static BASE: OnceLock<ExtendedPoint> = OnceLock::new();
+        *BASE.get_or_init(|| {
+            let mut y_bytes = FieldElement::from_u64(4)
+                .mul(FieldElement::from_u64(5).inv())
+                .to_bytes();
+            y_bytes[31] &= 0x7F;
+            Self::decode(&y_bytes).expect("valid RFC 8032 base point")
+        })
     }
 
     #[inline]
     pub fn is_identity(&self) -> bool {
-        self.x == FieldElement::ZERO && self.y == self.z
+        self.x.is_zero() && self.y.sub(self.z).is_zero()
     }
 
     /// Verifies projective curve equation: (-X^2 + Y^2)*Z^2 == Z^4 + d*X^2*Y^2.
@@ -182,6 +185,27 @@ impl ExtendedPoint {
             }
             let nib = k.nibble_at(w);
             acc = acc.add(&Self::ct_table_lookup(&table, nib));
+        }
+        acc
+    }
+
+    /// Constant-time precomputed fixed-base multiplication `[k]B` (0 point doublings).
+    pub fn scalar_mul_base(k: &Scalar) -> Self {
+        static BASE_TABLE: OnceLock<Box<[[ExtendedPoint; 16]; 64]>> = OnceLock::new();
+        let table = BASE_TABLE.get_or_init(|| {
+            let mut tbl = Box::new([[Self::IDENTITY; 16]; 64]);
+            let mut base_w = Self::base_point();
+            for row in tbl.iter_mut() {
+                *row = base_w.build_window_table();
+                base_w = base_w.double().double().double().double();
+            }
+            tbl
+        });
+
+        let mut acc = Self::IDENTITY;
+        for (w, row) in table.iter().enumerate() {
+            let nib = k.nibble_at(w);
+            acc = acc.add(&Self::ct_table_lookup(row, nib));
         }
         acc
     }
@@ -361,6 +385,8 @@ mod tests {
 
         let zero = Scalar::from_bytes_le_mod_order(&[0u8; 32]);
         assert!(base.scalar_mul(&zero).is_identity());
+        assert!(ExtendedPoint::scalar_mul_base(&zero).is_identity());
+        assert_eq!(ExtendedPoint::scalar_mul_base(&s1), p);
         assert!(ExtendedPoint::double_scalar_mul(&zero, &p, &zero, &q).is_identity());
 
         // Adversarial decoding: reject noncanonical y >= p (y == p and y == p + 1)

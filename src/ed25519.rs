@@ -67,7 +67,7 @@ impl SigningKey {
         let mut nonce_prefix = [0u8; 32];
         nonce_prefix.copy_from_slice(&digest[32..64]);
 
-        let public_key = ExtendedPoint::base_point().scalar_mul(&scalar);
+        let public_key = ExtendedPoint::scalar_mul_base(&scalar);
         Self {
             scalar,
             nonce_prefix,
@@ -90,7 +90,7 @@ impl SigningKey {
         r_hasher.update(message);
         let r_scalar = Scalar::from_bytes_le_mod_order(&r_hasher.finalize());
 
-        let r_point = ExtendedPoint::base_point().scalar_mul(&r_scalar);
+        let r_point = ExtendedPoint::scalar_mul_base(&r_scalar);
         let mut k_hasher = Sha512::new();
         k_hasher.update(r_point.encode());
         k_hasher.update(self.public_key.encode());
