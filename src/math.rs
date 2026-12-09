@@ -434,7 +434,13 @@ impl Scalar {
         clamped[0] &= 248;
         clamped[31] &= 127;
         clamped[31] |= 64;
-        Self::from_bytes_le_mod_order(&clamped)
+        let scalar = Self::from_bytes_le_mod_order(&clamped);
+        for b in &mut clamped {
+            // SAFETY: Overwrites temporary clamped secret scalar bytes before return.
+            unsafe { std::ptr::write_volatile(b, 0) };
+        }
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+        scalar
     }
 
     pub fn from_bytes_le_strict(bytes: &[u8; 32]) -> Result<Self> {

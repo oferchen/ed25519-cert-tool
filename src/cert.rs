@@ -291,6 +291,12 @@ pub fn verify_chain_at<S: SignatureScheme>(
                 subject: cert.subject.clone(),
                 reason: "terminal certificate is not self-signed; cannot verify without an explicit trust anchor".into(),
             });
+        } else if !cert.is_ca {
+            return Err(CryptoError::ChainVerificationFailed {
+                index: i,
+                subject: cert.subject.clone(),
+                reason: "terminal self-signed certificate is not a CA (CA:FALSE)".into(),
+            });
         } else if !cert.verify_with_issuer(scheme, &cert.public_key) {
             return Err(CryptoError::ChainVerificationFailed {
                 index: i,
@@ -331,6 +337,7 @@ pub struct AuditReport {
     pub pk_alg_name: &'static str,
     pub pk_curve_oid: Option<String>,
     pub pk_bits: usize,
+    pub pk_classical_bits: Option<u32>,
     pub tier: RiskTier,
     pub classical_rho_bits: Option<u32>,
     pub hypothetical_sub_sqrt_bits: Option<u32>,
@@ -437,40 +444,44 @@ fn classify_oid(oid: &str, rsa_bits: Option<usize>) -> OidProfile {
         "1.2.840.113549.1.1.11"
         | "1.2.840.113549.1.1.12"
         | "1.2.840.113549.1.1.13"
-        | "1.2.840.113549.1.1.10" => {
-            let bits = rsa_bits.unwrap_or(2048);
-            if bits < 2048 {
-                OidProfile {
-                    name: "RSA-Weak",
-                    tier: RiskTier::CriticalWeakOrBroken,
-                    classical_rho_bits: Some(80),
-                    hypothetical_sub_sqrt_bits: None,
-                    quantum_resistance: QuantumResistance::Vulnerable,
-                    recommendation: "Revoke/replace immediately; RSA < 2048 bits is factorable",
-                    note: "RSA modulus < 2048 bits fails minimum classical security requirements",
-                }
-            } else if bits < 3072 {
-                OidProfile {
-                    name: "RSA-2048",
-                    tier: RiskTier::HighRisk256BitEcc,
-                    classical_rho_bits: Some(112),
-                    hypothetical_sub_sqrt_bits: None,
-                    quantum_resistance: QuantumResistance::Vulnerable,
-                    recommendation: "Migrate to FIPS 204 ML-DSA (or RSA >= 3072 interim)",
-                    note: "RSA-2048 provides ~112-bit NFS classical security; broken by Shor",
-                }
-            } else {
-                OidProfile {
-                    name: "RSA-3072+",
-                    tier: RiskTier::InterimSafeEcc,
-                    classical_rho_bits: Some(128),
-                    hypothetical_sub_sqrt_bits: None,
-                    quantum_resistance: QuantumResistance::Vulnerable,
-                    recommendation: "Acceptable interim classical margin; plan migration to ML-DSA",
-                    note: "RSA >= 3072 provides >= 128-bit NFS classical security; broken by Shor",
-                }
-            }
-        }
+        | "1.2.840.113549.1.1.10" => match rsa_bits {
+            None => OidProfile {
+                name: "RSA-UnknownIssuerSize",
+                tier: RiskTier::Other,
+                classical_rho_bits: None,
+                hypothetical_sub_sqrt_bits: None,
+                quantum_resistance: QuantumResistance::Vulnerable,
+                recommendation: "Inspect issuer certificate to determine RSA modulus size",
+                note: "RSA signature; issuer modulus size unknown without issuer certificate",
+            },
+            Some(bits) if bits < 2048 => OidProfile {
+                name: "RSA-Weak",
+                tier: RiskTier::CriticalWeakOrBroken,
+                classical_rho_bits: Some(80),
+                hypothetical_sub_sqrt_bits: None,
+                quantum_resistance: QuantumResistance::Vulnerable,
+                recommendation: "Revoke/replace immediately; RSA < 2048 bits is factorable",
+                note: "RSA modulus < 2048 bits fails minimum classical security requirements",
+            },
+            Some(bits) if bits < 3072 => OidProfile {
+                name: "RSA-2048",
+                tier: RiskTier::HighRisk256BitEcc,
+                classical_rho_bits: Some(112),
+                hypothetical_sub_sqrt_bits: None,
+                quantum_resistance: QuantumResistance::Vulnerable,
+                recommendation: "Migrate to FIPS 204 ML-DSA (or RSA >= 3072 interim)",
+                note: "RSA-2048 provides ~112-bit NFS classical security; broken by Shor",
+            },
+            Some(_) => OidProfile {
+                name: "RSA-3072+",
+                tier: RiskTier::InterimSafeEcc,
+                classical_rho_bits: Some(128),
+                hypothetical_sub_sqrt_bits: None,
+                quantum_resistance: QuantumResistance::Vulnerable,
+                recommendation: "Acceptable interim classical margin; plan migration to ML-DSA",
+                note: "RSA >= 3072 provides >= 128-bit NFS classical security; broken by Shor",
+            },
+        },
         "2.16.840.1.101.3.4.3.17" | "2.16.840.1.101.3.4.3.18" | "2.16.840.1.101.3.4.3.19" => {
             OidProfile {
                 name: "FIPS-204-ML-DSA",
@@ -531,6 +542,23 @@ pub fn audit_der(der: &[u8]) -> Result<AuditReport> {
         "Ed448" => 448,
         _ => rsa_bits.unwrap_or_else(|| spki.subject_public_key.data.len() * 8),
     };
+    let pk_classical_bits = match pk_alg_name {
+        "EC-P256" => Some(128),
+        "EC-P384" => Some(192),
+        "EC-P521" => Some(260),
+        "Ed25519" => Some(126),
+        "Ed448" => Some(223),
+        "RSA" => rsa_bits.map(|b| {
+            if b < 2048 {
+                80
+            } else if b < 3072 {
+                112
+            } else {
+                128
+            }
+        }),
+        _ => None,
+    };
 
     // Only attribute subject RSA modulus size to the signature if the cert is self-issued.
     let issuer_rsa_bits = if x509.subject().as_raw() == x509.issuer().as_raw() {
@@ -561,6 +589,7 @@ pub fn audit_der(der: &[u8]) -> Result<AuditReport> {
         pk_alg_name,
         pk_curve_oid,
         pk_bits,
+        pk_classical_bits,
         tier: profile.tier,
         classical_rho_bits: profile.classical_rho_bits,
         hypothetical_sub_sqrt_bits: profile.hypothetical_sub_sqrt_bits,
@@ -749,6 +778,9 @@ mod tests {
         assert_eq!(sha1.name, "Legacy-SHA1/MD5");
         assert_eq!(sha1.tier, RiskTier::CriticalWeakOrBroken);
 
+        let rsa_unknown = classify_oid("1.2.840.113549.1.1.11", None);
+        assert_eq!(rsa_unknown.tier, RiskTier::Other);
+        assert_eq!(rsa_unknown.name, "RSA-UnknownIssuerSize");
         let rsa_weak = classify_oid("1.2.840.113549.1.1.11", Some(1024));
         assert_eq!(rsa_weak.tier, RiskTier::CriticalWeakOrBroken);
         let rsa_2048 = classify_oid("1.2.840.113549.1.1.11", Some(2048));
