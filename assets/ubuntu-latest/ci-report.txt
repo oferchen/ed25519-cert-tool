@@ -1,5 +1,5 @@
 === ed25519-cert-tool CI Verification Report ===
-Commit: 3e3cd9aa2d37865aef97586b32f692c4ad098c75
+Commit: 213cfab1c4c0dc72c5334892bf936647350a6874
 Runner: ubuntu-latest
 
 --- OpenSSL Key Generation & X.509 Certificate ---
@@ -7,41 +7,41 @@ OpenSSL 3.5.5 27 Jan 2026 (Library: OpenSSL 3.5.5 27 Jan 2026)
 $ openssl genpkey -algorithm Ed25519 -out /tmp/ci-ed25519-ca.key
 ED25519 Public-Key:
 pub:
-    42:2c:d7:85:18:0a:87:b9:95:27:b4:cb:bf:38:62:
-    b2:6b:54:93:f9:ac:68:16:af:c9:0c:24:70:0b:25:
-    01:cc
+    64:d1:30:9f:ab:df:59:5c:78:1c:43:4b:ad:16:17:
+    6b:60:72:ad:a1:3e:8e:b3:ef:a1:ca:26:40:aa:5a:
+    89:3c
 $ openssl req -new -x509 -key /tmp/ci-ed25519-ca.key -out /tmp/ci-ed25519-ca.pem -days 365 -subj "/CN=CI-Ed25519-Root-CA" -addext "basicConstraints=critical,CA:TRUE"
 Certificate:
     Data:
         Version: 3 (0x2)
         Serial Number:
-            0d:54:5d:d9:79:70:4a:bb:0c:0b:02:b6:de:15:45:47:c1:f9:93:fb
+            49:90:30:b0:38:f1:9e:3f:dc:f7:5d:ed:f8:28:61:a9:59:f5:df:cb
         Signature Algorithm: ED25519
         Issuer: CN=CI-Ed25519-Root-CA
         Validity
-            Not Before: Dec  9 21:52:25 2026 GMT
-            Not After : Dec  9 21:52:25 2027 GMT
+            Not Before: Dec  9 23:02:32 2026 GMT
+            Not After : Dec  9 23:02:32 2027 GMT
         Subject: CN=CI-Ed25519-Root-CA
         Subject Public Key Info:
             Public Key Algorithm: ED25519
                 ED25519 Public-Key:
                 pub:
-                    42:2c:d7:85:18:0a:87:b9:95:27:b4:cb:bf:38:62:
-                    b2:6b:54:93:f9:ac:68:16:af:c9:0c:24:70:0b:25:
-                    01:cc
+                    64:d1:30:9f:ab:df:59:5c:78:1c:43:4b:ad:16:17:
+                    6b:60:72:ad:a1:3e:8e:b3:ef:a1:ca:26:40:aa:5a:
+                    89:3c
         X509v3 extensions:
             X509v3 Subject Key Identifier: 
-                B5:5E:66:1C:70:BD:1F:E4:A2:8D:04:98:A0:82:66:28:0A:C0:AA:A4
+                C3:DD:C2:33:37:77:D4:A5:DD:9F:08:F7:F4:52:F3:4A:19:0E:C5:D3
             X509v3 Authority Key Identifier: 
-                B5:5E:66:1C:70:BD:1F:E4:A2:8D:04:98:A0:82:66:28:0A:C0:AA:A4
+                C3:DD:C2:33:37:77:D4:A5:DD:9F:08:F7:F4:52:F3:4A:19:0E:C5:D3
             X509v3 Basic Constraints: critical
                 CA:TRUE
     Signature Algorithm: ED25519
     Signature Value:
-        a4:15:16:62:95:ce:61:23:af:45:87:3d:59:25:30:da:2e:07:
-        98:42:7c:95:fd:77:a7:a6:32:e5:54:c0:56:0e:e2:6c:62:9e:
-        18:04:0e:40:bf:03:51:42:c5:c0:6d:fe:e5:f2:92:f2:a3:56:
-        bc:3b:f3:40:77:5f:e9:a6:a2:08
+        2f:3c:ba:c4:96:77:25:8c:9f:90:2d:06:df:fa:ca:ba:d4:e4:
+        8e:61:a6:b9:6d:8d:35:14:75:2b:e2:3b:35:69:85:fc:a7:f2:
+        21:6e:44:2a:72:45:2a:c6:66:68:48:dc:a1:fa:e2:1e:0a:49:
+        39:b2:76:b2:5f:de:8a:6f:6e:0a
 
 --- prove-math ---
 PASS: B in E(F_p), [l]B == O, and RFC 8032 compression verified (simd=x86_64-avx2).
@@ -56,8 +56,8 @@ signature_valid: true
 [0] CN=CI-Ed25519-Root-CA (CA=true)
     issuer:  CN=CI-Ed25519-Root-CA
     sig:     Ed25519 (1.3.101.112)
-    pubkey:  Ed25519 / 1.3.101.112 (256 bits)
+    pubkey:  Ed25519 / 1.3.101.112 (256 bits, pk_validated=true)
     tier:    HighRisk256BitEcc
-    margins: classical=126 bits | sub-sqrt(hyp.)=84 bits | quantum=Vulnerable
+    margins: classical=126 bits | quantum=Vulnerable | sig_verified=false
     note:    Ed25519 (~2^252): ~2^126 generic Omega(n^1/2) classical; broken by Shor
     action:  Migrate to FIPS 204 ML-DSA (or P-384/Ed448 interim)
