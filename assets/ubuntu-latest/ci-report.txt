@@ -1,13 +1,47 @@
 === ed25519-cert-tool CI Verification Report ===
-Commit: 0c060c0fb984e8c45ae6fd1675b63eec18d9bfe1
+Commit: d861bdb182194c1463697d6e9b4de604b38f37d1
 Runner: ubuntu-latest
 
---- openssl x509 (Ed25519 CA Certificate) ---
-subject=CN=CI-Ed25519-Root-CA
-issuer=CN=CI-Ed25519-Root-CA
-notBefore=Dec  9 20:32:15 2026 GMT
-notAfter=Dec  9 20:32:15 2027 GMT
-serial=2A03DF2252184A702FC654B6C5949DBA8E445C02
+--- OpenSSL Key Generation & X.509 Certificate ---
+OpenSSL 3.5.5 27 Jan 2026 (Library: OpenSSL 3.5.5 27 Jan 2026)
+$ openssl genpkey -algorithm Ed25519 -out /tmp/ci-ed25519-ca.key
+ED25519 Public-Key:
+pub:
+    53:06:f7:69:00:ee:b8:e0:ec:ed:85:70:c4:a8:cc:
+    ab:82:9c:60:1f:c0:96:de:84:dd:07:48:8c:25:ca:
+    f1:5b
+$ openssl req -new -x509 -key /tmp/ci-ed25519-ca.key -out /tmp/ci-ed25519-ca.pem -days 365 -subj "/CN=CI-Ed25519-Root-CA" -addext "basicConstraints=critical,CA:TRUE"
+Certificate:
+    Data:
+        Version: 3 (0x2)
+        Serial Number:
+            51:b5:92:c7:ef:05:27:b6:5a:23:e0:be:ae:56:6e:ab:eb:c3:b6:cc
+        Signature Algorithm: ED25519
+        Issuer: CN=CI-Ed25519-Root-CA
+        Validity
+            Not Before: Dec  9 20:56:37 2026 GMT
+            Not After : Dec  9 20:56:37 2027 GMT
+        Subject: CN=CI-Ed25519-Root-CA
+        Subject Public Key Info:
+            Public Key Algorithm: ED25519
+                ED25519 Public-Key:
+                pub:
+                    53:06:f7:69:00:ee:b8:e0:ec:ed:85:70:c4:a8:cc:
+                    ab:82:9c:60:1f:c0:96:de:84:dd:07:48:8c:25:ca:
+                    f1:5b
+        X509v3 extensions:
+            X509v3 Subject Key Identifier: 
+                49:3C:43:17:B0:F6:1B:2D:24:CB:0A:0B:18:CA:51:C3:A2:02:F9:FE
+            X509v3 Authority Key Identifier: 
+                49:3C:43:17:B0:F6:1B:2D:24:CB:0A:0B:18:CA:51:C3:A2:02:F9:FE
+            X509v3 Basic Constraints: critical
+                CA:TRUE
+    Signature Algorithm: ED25519
+    Signature Value:
+        3a:cc:11:a0:19:92:4e:3e:6c:4a:ee:08:c1:49:e4:35:8a:2f:
+        97:f9:69:b7:28:18:8d:d6:51:ba:58:5b:e3:ac:f6:45:1e:25:
+        96:75:86:5d:d7:6b:41:73:78:40:23:40:e1:c2:a0:f9:63:c3:
+        b0:0c:26:87:b1:a5:11:7b:d8:06
 
 --- prove-math ---
 PASS: B in E(F_p), [l]B == O, and RFC 8032 compression verified (simd=x86_64-avx2).
