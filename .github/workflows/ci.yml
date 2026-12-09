@@ -52,3 +52,21 @@ jobs:
 
       - name: Verify mathematical invariants (release)
         run: cargo run --release -- prove-math
+
+      - name: Set up Python for graph generation
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Generate README graphs
+        run: |
+          python -m pip install --upgrade pip pillow
+          python scripts/generate_graphs.py
+          test -s assets/security-margins.png
+          test -s assets/optimization-architecture.png
+
+      - name: Upload generated graph artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: graphs-${{ matrix.os }}
+          path: assets/*.png
