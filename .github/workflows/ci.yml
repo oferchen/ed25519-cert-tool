@@ -111,5 +111,5 @@ jobs:
           if ! gh pr list --head ci-assets --base main --state open --json number --jq '.[0].number' | grep -q .; then
             gh pr create --base main --head ci-assets \
               --title "ci: update generated graphs and Ed25519 verification log" \
-              --body "Automated CI update containing generated graphs and verification/audit output from a real OpenSSL Ed25519 X.509 certificate." || true
+              --body "Automated CI update containing generated graphs and verification/audit output from a real OpenSSL Ed25519 X.509 certificate."
           fi
