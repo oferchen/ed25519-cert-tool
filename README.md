@@ -23,6 +23,8 @@ First-principles Rust library and CLI for **Ed25519** (RFC 8032 / RFC 8410) cryp
 
 ## Performance & SIMD Optimizations
 
+![Ed25519 Algorithmic & SIMD Optimization Pipeline](assets/optimization-architecture.png)
+
 * **CPU-Dispatched SIMD/NEON (`src/simd.rs`)**:
   * **AArch64 NEON**: Uses `vld1q_u64` / `vaddq_u64` / `vsubq_u64` / `vst1q_u64` with a zero-branch `#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]` fast path.
   * **x86_64 AVX2 & SSE2**: Runtime detection via `is_x86_feature_detected!("avx2")` for 256-bit `_mm256_add_epi64` / `_mm256_sub_epi64`, falling back to baseline 128-bit SSE2.
@@ -95,6 +97,8 @@ which fixes the curve parameter $d = -\frac{486662 - 2}{486662 + 2} = -\frac{121
 ---
 
 ## Threat Model & Cryptographic Risk Auditing (`audit`)
+
+![Cryptographic Security Margins by Algorithm & Threat Model](assets/security-margins.png)
 
 The `audit` subcommand (`src/cert.rs`) parses X.509 certificates (PEM, PEM bundles, or DER), inspects both the **signature algorithm OID** and the **subject public key** (including RSA modulus size), and classifies certificates into five risk tiers:
 
