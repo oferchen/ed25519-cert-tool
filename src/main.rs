@@ -107,12 +107,13 @@ fn run(cli: Cli) -> Result<()> {
             let reports = cert::audit_der_batch(&ders)?;
             for (i, report) in reports.iter().enumerate() {
                 println!(
-                    "[{i}] {} (CA={})\n    issuer:  {}\n    sig:     {} ({})\n    pubkey:  {} ({} bits)\n    tier:    {:?}\n    margins: O(n^1/2)={} bits | O(n^1/3)={} bits | Shor-vulnerable={}\n    note:    {}\n    action:  {}",
+                    "[{i}] {} (CA={})\n    issuer:  {}\n    sig:     {} ({})\n    pubkey:  {} / {} ({} bits)\n    tier:    {:?}\n    margins: classical={} bits | sub-sqrt(hyp.)={} bits | quantum={:?}\n    note:    {}\n    action:  {}",
                     report.subject,
                     report.is_ca,
                     report.issuer,
                     report.sig_alg_name,
                     report.sig_oid,
+                    report.pk_alg_name,
                     report.pk_oid,
                     report.pk_bits,
                     report.tier,
@@ -120,9 +121,9 @@ fn run(cli: Cli) -> Result<()> {
                         .classical_rho_bits
                         .map_or_else(|| "n/a".to_string(), |b| b.to_string()),
                     report
-                        .sub_sqrt_bits
+                        .hypothetical_sub_sqrt_bits
                         .map_or_else(|| "n/a".to_string(), |b| b.to_string()),
-                    report.shor_vulnerable,
+                    report.quantum_resistance,
                     report.note,
                     report.recommendation,
                 );

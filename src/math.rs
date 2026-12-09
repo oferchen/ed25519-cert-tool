@@ -2,7 +2,7 @@
 
 use crate::error::{CryptoError, Result};
 use num_bigint::BigUint;
-use num_traits::{One, Zero};
+use num_traits::One;
 use std::sync::OnceLock;
 
 const MASK51: u64 = (1u64 << 51) - 1;
@@ -235,55 +235,190 @@ impl FieldElement {
         let (t3, t11) = self.pow250();
         t11.pow2k(5).mul(t3)
     }
+
+    /// Loads a 32-byte little-endian integer (clearing bit 255), returning `None` if `>= 2^255 - 19`.
+    pub fn from_bytes_canonical(bytes: &[u8; 32]) -> Option<Self> {
+        const P_LIMBS_255: [u64; 4] = [
+            0xffffffffffffffed,
+            0xffffffffffffffff,
+            0xffffffffffffffff,
+            0x7fffffffffffffff,
+        ];
+        let mut b = *bytes;
+        b[31] &= 0x7f;
+        let w = [
+            u64::from_le_bytes(b[0..8].try_into().unwrap()),
+            u64::from_le_bytes(b[8..16].try_into().unwrap()),
+            u64::from_le_bytes(b[16..24].try_into().unwrap()),
+            u64::from_le_bytes(b[24..32].try_into().unwrap()),
+        ];
+        // Constant-time check: w < P_LIMBS_255 iff borrow == 1 after w - P_LIMBS_255.
+        let mut borrow = 0u64;
+        for i in 0..4 {
+            let (d1, b1) = w[i].overflowing_sub(P_LIMBS_255[i]);
+            let (_, b2) = d1.overflowing_sub(borrow);
+            borrow = (b1 | b2) as u64;
+        }
+        if borrow == 0 {
+            return None;
+        }
+        Some(Self::from_bytes(&b))
+    }
+
+    #[inline]
+    pub fn is_zero(self) -> bool {
+        self.to_bytes() == [0u8; 32]
+    }
 }
 
-/// Scalar in Z_l.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Scalar(BigUint);
+/// Subgroup order `l = 2^252 + 27742317777372353535851937790883648493` in little-endian `[u64; 4]`.
+const L_LIMBS: [u64; 4] = [
+    0x5812631a5cf5d3ed,
+    0x14def9dea2f79cd6,
+    0x0000000000000000,
+    0x1000000000000000,
+];
+
+/// Constant-time, stack-allocated scalar in `Z_l` (`[u64; 4]`, little-endian).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Scalar(pub [u64; 4]);
 
 impl Scalar {
+    pub const ZERO: Self = Self([0, 0, 0, 0]);
+    pub const ONE: Self = Self([1, 0, 0, 0]);
+
+    /// Constant-time conditional select: returns `a` if `choice == 0`, `b` if `choice == 1`.
+    #[inline(always)]
+    pub fn ct_select(a: &Self, b: &Self, choice: u64) -> Self {
+        let mask = 0u64.wrapping_sub(choice & 1);
+        Self([
+            a.0[0] ^ (mask & (a.0[0] ^ b.0[0])),
+            a.0[1] ^ (mask & (a.0[1] ^ b.0[1])),
+            a.0[2] ^ (mask & (a.0[2] ^ b.0[2])),
+            a.0[3] ^ (mask & (a.0[3] ^ b.0[3])),
+        ])
+    }
+
+    /// Subtracts `L_LIMBS` from `a`, returning `(a - L, borrow)` where `borrow == 1` iff `a < L`.
+    #[inline(always)]
+    fn sub_l(a: [u64; 4]) -> ([u64; 4], u64) {
+        let mut out = [0u64; 4];
+        let mut borrow = 0u64;
+        for i in 0..4 {
+            let (d1, b1) = a[i].overflowing_sub(L_LIMBS[i]);
+            let (d2, b2) = d1.overflowing_sub(borrow);
+            out[i] = d2;
+            borrow = (b1 | b2) as u64;
+        }
+        (out, borrow)
+    }
+
+    /// Constant-time reduction of any little-endian byte slice modulo `l`.
     pub fn from_bytes_le_mod_order(bytes: &[u8]) -> Self {
-        Self(BigUint::from_bytes_le(bytes) % subgroup_order())
+        let mut acc = Self::ZERO;
+        for &byte in bytes.iter().rev() {
+            for bit_idx in (0..8).rev() {
+                acc = acc.add(&acc);
+                let bit = ((byte >> bit_idx) & 1) as u64;
+                let sum = acc.add(&Self::ONE);
+                acc = Self::ct_select(&acc, &sum, bit);
+            }
+        }
+        acc
+    }
+
+    /// RFC 8032 Section 5.1.5 bit-clamped 32-byte scalar derivation.
+    pub fn from_bytes_clamped(bytes: &[u8; 32]) -> Self {
+        let mut clamped = *bytes;
+        clamped[0] &= 248;
+        clamped[31] &= 127;
+        clamped[31] |= 64;
+        Self::from_bytes_le_mod_order(&clamped)
     }
 
     pub fn from_bytes_le_strict(bytes: &[u8; 32]) -> Result<Self> {
-        let val = BigUint::from_bytes_le(bytes);
-        if &val >= subgroup_order() {
+        let limbs = [
+            u64::from_le_bytes(bytes[0..8].try_into().unwrap()),
+            u64::from_le_bytes(bytes[8..16].try_into().unwrap()),
+            u64::from_le_bytes(bytes[16..24].try_into().unwrap()),
+            u64::from_le_bytes(bytes[24..32].try_into().unwrap()),
+        ];
+        let (_, borrow) = Self::sub_l(limbs);
+        if borrow == 0 {
             return Err(CryptoError::ScalarOutOfRange);
         }
-        Ok(Self(val))
+        Ok(Self(limbs))
     }
 
     pub fn to_bytes_le(&self) -> [u8; 32] {
         let mut out = [0u8; 32];
-        let raw = self.0.to_bytes_le();
-        out[..raw.len()].copy_from_slice(&raw);
+        for i in 0..4 {
+            out[i * 8..(i + 1) * 8].copy_from_slice(&self.0[i].to_le_bytes());
+        }
         out
     }
 
+    /// Constant-time modular addition `(self + rhs) mod l`.
+    #[inline]
     pub fn add(&self, rhs: &Self) -> Self {
-        Self((&self.0 + &rhs.0) % subgroup_order())
-    }
-
-    pub fn mul(&self, rhs: &Self) -> Self {
-        Self((&self.0 * &rhs.0) % subgroup_order())
-    }
-
-    pub fn neg(&self) -> Self {
-        if self.0.is_zero() {
-            self.clone()
-        } else {
-            Self(subgroup_order() - &self.0)
+        let mut sum = [0u64; 4];
+        let mut carry = 0u64;
+        for (i, slot) in sum.iter_mut().enumerate() {
+            let (s1, c1) = self.0[i].overflowing_add(rhs.0[i]);
+            let (s2, c2) = s1.overflowing_add(carry);
+            *slot = s2;
+            carry = (c1 | c2) as u64;
         }
+        let (reduced, borrow) = Self::sub_l(sum);
+        // If carry == 1 or borrow == 0, sum >= L so return reduced.
+        let use_sum = borrow & (carry ^ 1);
+        Self::ct_select(&Self(reduced), &Self(sum), use_sum)
+    }
+
+    /// Constant-time modular multiplication `(self * rhs) mod l`.
+    pub fn mul(&self, rhs: &Self) -> Self {
+        let mut acc = Self::ZERO;
+        for i in (0..256).rev() {
+            acc = acc.add(&acc);
+            let bit = (rhs.0[i / 64] >> (i % 64)) & 1;
+            let sum = acc.add(self);
+            acc = Self::ct_select(&acc, &sum, bit);
+        }
+        acc
+    }
+
+    /// Constant-time modular negation `(-self) mod l`.
+    #[inline]
+    pub fn neg(&self) -> Self {
+        let mut diff = [0u64; 4];
+        let mut borrow = 0u64;
+        for i in 0..4 {
+            let (d1, b1) = L_LIMBS[i].overflowing_sub(self.0[i]);
+            let (d2, b2) = d1.overflowing_sub(borrow);
+            diff[i] = d2;
+            borrow = (b1 | b2) as u64;
+        }
+        let any = self.0[0] | self.0[1] | self.0[2] | self.0[3];
+        let is_nonzero = (any | any.wrapping_neg()) >> 63;
+        Self::ct_select(&Self::ZERO, &Self(diff), is_nonzero)
     }
 
     #[inline]
     pub fn bit(&self, i: u64) -> bool {
-        self.0.bit(i)
+        if i >= 256 {
+            false
+        } else {
+            ((self.0[(i / 64) as usize] >> (i % 64)) & 1) == 1
+        }
     }
 
     pub fn bits(&self) -> u64 {
-        self.0.bits()
+        for limb_idx in (0..4).rev() {
+            if self.0[limb_idx] != 0 {
+                return (limb_idx as u64) * 64 + (64 - self.0[limb_idx].leading_zeros() as u64);
+            }
+        }
+        0
     }
 }
 
@@ -347,5 +482,85 @@ mod tests {
         assert_eq!(a.mul(&b), b.mul(&a));
         let roundtrip = Scalar::from_bytes_le_strict(&a.to_bytes_le()).unwrap();
         assert_eq!(a, roundtrip);
+    }
+
+    #[test]
+    fn test_biguint_reference_oracle_field_and_scalar() {
+        let p = (BigUint::one() << 255) - BigUint::from(19u64);
+        let l = subgroup_order();
+
+        let mut state: u64 = 0x9e3779b97f4a7c15;
+        let mut next_u64 = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+
+        for _ in 0..200 {
+            let mut a_bytes = [0u8; 64];
+            let mut b_bytes = [0u8; 64];
+            for chunk in a_bytes.chunks_mut(8) {
+                chunk.copy_from_slice(&next_u64().to_le_bytes());
+            }
+            for chunk in b_bytes.chunks_mut(8) {
+                chunk.copy_from_slice(&next_u64().to_le_bytes());
+            }
+
+            // FieldElement oracle (32-byte inputs with bit 255 cleared)
+            let a32: [u8; 32] = a_bytes[..32].try_into().unwrap();
+            let b32: [u8; 32] = b_bytes[..32].try_into().unwrap();
+            let fa = FieldElement::from_bytes(&a32);
+            let fb = FieldElement::from_bytes(&b32);
+
+            let mut a32_masked = a32;
+            a32_masked[31] &= 0x7f;
+            let mut b32_masked = b32;
+            b32_masked[31] &= 0x7f;
+            let ba = BigUint::from_bytes_le(&a32_masked) % &p;
+            let bb = BigUint::from_bytes_le(&b32_masked) % &p;
+
+            assert_eq!(
+                BigUint::from_bytes_le(&fa.add(fb).to_bytes()),
+                (&ba + &bb) % &p
+            );
+            assert_eq!(
+                BigUint::from_bytes_le(&fa.sub(fb).to_bytes()),
+                (&ba + &p - &bb) % &p
+            );
+            assert_eq!(
+                BigUint::from_bytes_le(&fa.mul(fb).to_bytes()),
+                (&ba * &bb) % &p
+            );
+            assert_eq!(
+                BigUint::from_bytes_le(&fa.square().to_bytes()),
+                (&ba * &ba) % &p
+            );
+
+            // Scalar oracle (64-byte SHA-512 style wide reduction)
+            let sa = Scalar::from_bytes_le_mod_order(&a_bytes);
+            let sb = Scalar::from_bytes_le_mod_order(&b_bytes);
+            let s_ba = BigUint::from_bytes_le(&a_bytes) % l;
+            let s_bb = BigUint::from_bytes_le(&b_bytes) % l;
+
+            assert_eq!(BigUint::from_bytes_le(&sa.to_bytes_le()), s_ba);
+            assert_eq!(BigUint::from_bytes_le(&sb.to_bytes_le()), s_bb);
+            assert_eq!(
+                BigUint::from_bytes_le(&sa.add(&sb).to_bytes_le()),
+                (&s_ba + &s_bb) % l
+            );
+            assert_eq!(
+                BigUint::from_bytes_le(&sa.mul(&sb).to_bytes_le()),
+                (&s_ba * &s_bb) % l
+            );
+            assert_eq!(
+                BigUint::from_bytes_le(&sa.neg().to_bytes_le()),
+                if s_ba == BigUint::from(0u64) {
+                    BigUint::from(0u64)
+                } else {
+                    l - &s_ba
+                }
+            );
+        }
     }
 }
