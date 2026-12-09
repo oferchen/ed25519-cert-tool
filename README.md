@@ -148,6 +148,8 @@ make all
 
 CI (`.github/workflows/ci.yml`) runs across `ubuntu-latest` and `macos-latest`, generates a real OpenSSL Ed25519 X.509 certificate, verifies & audits it, generates the graphs above, and publishes the artifacts + [live CI verification text log](https://raw.githubusercontent.com/oferchen/ed25519-cert-tool/ci-assets/assets/ci-report.txt) to the `ci-assets` branch (opening a pull request to `main`):
 
+![CI OpenSSL Ed25519 Verification & Audit Log](https://raw.githubusercontent.com/oferchen/ed25519-cert-tool/ci-assets/assets/ci-report.png)
+
 ```bash
 cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings

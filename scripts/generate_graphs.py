@@ -41,6 +41,24 @@ FONT_LABEL = load_font(20, bold=True)
 FONT_SMALL = load_font(17, bold=False)
 FONT_TINY = load_font(15, bold=True)
 
+
+def load_mono_font(size: int):
+    for path in [
+        "/System/Library/Fonts/Menlo.ttc",
+        "/System/Library/Fonts/SFNSMono.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+    ]:
+        if os.path.exists(path):
+            try:
+                return ImageFont.truetype(path, size=size)
+            except Exception:
+                pass
+    return ImageFont.load_default()
+
+
+FONT_MONO = load_mono_font(17)
+
 BG = (15, 23, 42)         # #0f172a (slate-900)
 CARD = (30, 41, 59)       # #1e293b (slate-800)
 BORDER = (51, 65, 85)     # #334155 (slate-700)
@@ -259,6 +277,68 @@ def generate_optimization_architecture() -> None:
     print(f"Saved: {out_path}")
 
 
+def generate_report_image() -> None:
+    report_path = ASSETS_DIR / "ci-report.txt"
+    if report_path.exists():
+        raw_lines = report_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    else:
+        raw_lines = [
+            "=== ed25519-cert-tool CI Verification Report ===",
+            "Run in CI with OpenSSL Ed25519 X.509 certificate to populate live logs.",
+        ]
+
+    # Wrap long lines cleanly to fit 1600px card
+    lines: list[str] = []
+    for line in raw_lines:
+        if len(line) <= 132:
+            lines.append(line)
+        else:
+            for i in range(0, len(line), 132):
+                lines.append(line[i : i + 132])
+
+    line_h = 26
+    W = 1600
+    H = max(420, 150 + len(lines) * line_h + 45)
+    img = Image.new("RGB", (W, H), BG)
+    draw = ImageDraw.Draw(img)
+
+    draw.rounded_rectangle(
+        [30, 30, W - 30, H - 30], radius=20, fill=CARD, outline=BORDER, width=2
+    )
+    # Terminal header bar
+    draw.rounded_rectangle([30, 30, W - 30, 86], radius=20, fill=(22, 30, 46))
+    draw.rectangle([30, 66, W - 30, 86], fill=(22, 30, 46))
+    draw.line([(30, 86), (W - 30, 86)], fill=BORDER, width=2)
+
+    for idx, col in enumerate([(244, 63, 94), (251, 191, 36), (52, 211, 153)]):
+        cx = 64 + idx * 26
+        draw.ellipse([cx - 7, 51, cx + 7, 65], fill=col)
+
+    draw.text(
+        (150, 47),
+        "CI Verification Log — OpenSSL Ed25519 X.509 & ed25519-cert-tool",
+        font=FONT_LABEL,
+        fill=TEXT,
+    )
+
+    y = 108
+    for line in lines:
+        col = TEXT
+        if line.startswith("===") or line.startswith("---"):
+            col = C_RHO
+        elif "PASS:" in line or "signature_valid: true" in line:
+            col = C_PQC
+        elif "HighRisk256BitEcc" in line or "Shor-vulnerable=true" in line:
+            col = C_CUBE
+        draw.text((60, y), line, font=FONT_MONO, fill=col)
+        y += line_h
+
+    out_path = ASSETS_DIR / "ci-report.png"
+    img.save(out_path, "PNG")
+    print(f"Saved: {out_path}")
+
+
 if __name__ == "__main__":
     generate_security_margins()
     generate_optimization_architecture()
+    generate_report_image()

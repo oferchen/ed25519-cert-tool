@@ -66,6 +66,9 @@ jobs:
             echo "Commit: ${GITHUB_SHA}"
             echo "Runner: ${{ matrix.os }}"
             echo ""
+            echo "--- openssl x509 (Ed25519 CA Certificate) ---"
+            openssl x509 -in /tmp/ci-ed25519-ca.pem -noout -subject -issuer -dates -serial
+            echo ""
             echo "--- prove-math ---"
             ./target/release/ed25519-cert-tool prove-math
             echo ""
@@ -87,6 +90,7 @@ jobs:
           python scripts/generate_graphs.py
           test -s assets/security-margins.png
           test -s assets/optimization-architecture.png
+          test -s assets/ci-report.png
           test -s assets/ci-report.txt
 
       - name: Upload generated graph & log artifacts
