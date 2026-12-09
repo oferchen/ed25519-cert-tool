@@ -1,13 +1,13 @@
 === ed25519-cert-tool CI Verification Report ===
-Commit: 25736e1300c02fa57ff406b0b96df73dfaf63167
+Commit: 0c060c0fb984e8c45ae6fd1675b63eec18d9bfe1
 Runner: ubuntu-latest
 
 --- openssl x509 (Ed25519 CA Certificate) ---
 subject=CN=CI-Ed25519-Root-CA
 issuer=CN=CI-Ed25519-Root-CA
-notBefore=Dec  9 20:28:43 2026 GMT
-notAfter=Dec  9 20:28:43 2027 GMT
-serial=54E4538068C163B7F93A3F0FA740FC3AAC4B7DD4
+notBefore=Dec  9 20:32:15 2026 GMT
+notAfter=Dec  9 20:32:15 2027 GMT
+serial=2A03DF2252184A702FC654B6C5949DBA8E445C02
 
 --- prove-math ---
 PASS: B in E(F_p), [l]B == O, and RFC 8032 compression verified (simd=x86_64-avx2).

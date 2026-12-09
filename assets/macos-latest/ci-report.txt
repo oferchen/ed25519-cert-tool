@@ -1,13 +1,13 @@
 === ed25519-cert-tool CI Verification Report ===
-Commit: 25736e1300c02fa57ff406b0b96df73dfaf63167
+Commit: 0c060c0fb984e8c45ae6fd1675b63eec18d9bfe1
 Runner: macos-latest
 
 --- openssl x509 (Ed25519 CA Certificate) ---
 subject=CN=CI-Ed25519-Root-CA
 issuer=CN=CI-Ed25519-Root-CA
-notBefore=Dec  9 20:28:28 2026 GMT
-notAfter=Dec  9 20:28:28 2027 GMT
-serial=7A03A608BC0DF9260C62D41F6A6B3D659093694C
+notBefore=Dec  9 20:32:18 2026 GMT
+notAfter=Dec  9 20:32:18 2027 GMT
+serial=3F0AE172CE7D789747E85420B3DF15C13F500044
 
 --- prove-math ---
 PASS: B in E(F_p), [l]B == O, and RFC 8032 compression verified (simd=aarch64-neon).
