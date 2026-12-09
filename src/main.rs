@@ -40,7 +40,11 @@ fn run(cli: Cli) -> Result<()> {
             );
         }
 
-        Commands::Sign { seed_file, message } => {
+        Commands::Sign {
+            seed_file,
+            message,
+            message_file,
+        } => {
             let raw = std::fs::read(&seed_file)?;
             let seed: [u8; 32] = if raw.len() == 32 {
                 raw.try_into().expect("32 bytes")
@@ -50,8 +54,26 @@ fn run(cli: Cli) -> Result<()> {
                     .trim();
                 decode_fixed::<32>(text)?
             };
+            let payload: Vec<u8> = match (message, message_file) {
+                (Some(msg), None) => msg.into_bytes(),
+                (None, Some(path)) => {
+                    if path.as_os_str() == "-" {
+                        use std::io::Read;
+                        let mut buf = Vec::new();
+                        std::io::stdin().read_to_end(&mut buf)?;
+                        buf
+                    } else {
+                        std::fs::read(&path)?
+                    }
+                }
+                _ => {
+                    return Err(CryptoError::X509Parse(
+                        "provide either --message or --message-file".into(),
+                    ))
+                }
+            };
             let signing_key = SigningKey::from_bytes(&seed);
-            let sig = signing_key.sign(message.as_bytes());
+            let sig = signing_key.sign(&payload);
 
             println!(
                 "pubkey_hex: {}",
@@ -114,7 +136,7 @@ fn run(cli: Cli) -> Result<()> {
             let reports = cert::audit_der_batch(&ders)?;
             for (i, report) in reports.iter().enumerate() {
                 println!(
-                    "[{i}] {} (CA={})\n    issuer:  {}\n    sig:     {} ({})\n    pubkey:  {} / {} ({} bits)\n    tier:    {:?}\n    margins: classical={} bits | quantum={:?}\n    note:    {}\n    action:  {}",
+                    "[{i}] {} (CA={})\n    issuer:  {}\n    sig:     {} ({})\n    pubkey:  {} / {} ({} bits, pk_validated={})\n    tier:    {:?}\n    margins: classical={} bits | quantum={:?} | sig_verified={}\n    note:    {}\n    action:  {}",
                     report.subject,
                     report.is_ca,
                     report.issuer,
@@ -123,11 +145,13 @@ fn run(cli: Cli) -> Result<()> {
                     report.pk_alg_name,
                     report.pk_oid,
                     report.pk_bits,
+                    report.pk_encoding_validated,
                     report.tier,
                     report
                         .classical_rho_bits
                         .map_or_else(|| "n/a".to_string(), |b| b.to_string()),
                     report.quantum_resistance,
+                    report.signature_verified,
                     report.note,
                     report.recommendation,
                 );
@@ -199,10 +223,22 @@ mod tests {
         run(Cli {
             command: Commands::Sign {
                 seed_file: seed_path.clone(),
-                message: "hello".to_string(),
+                message: Some("hello".to_string()),
+                message_file: None,
             },
         })
         .unwrap();
+        let msg_path = dir.join("ed25519_cli_msg.bin");
+        std::fs::write(&msg_path, b"hello").unwrap();
+        run(Cli {
+            command: Commands::Sign {
+                seed_file: seed_path.clone(),
+                message: None,
+                message_file: Some(msg_path.clone()),
+            },
+        })
+        .unwrap();
+        let _ = std::fs::remove_file(&msg_path);
         let _ = std::fs::remove_file(&seed_path);
 
         let root_sk = SigningKey::from_bytes(&seed_bytes);

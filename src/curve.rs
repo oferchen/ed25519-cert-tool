@@ -74,6 +74,20 @@ impl ExtendedPoint {
         self.x.is_zero() && self.y.sub(self.z).is_zero()
     }
 
+    /// Returns `true` if `[8]P == O` (torsion subgroup `E(F_p)[8]`).
+    #[inline]
+    pub fn is_small_order(&self) -> bool {
+        self.double().double().double().is_identity()
+    }
+
+    /// Returns `true` if `P != O` and `[l]P == O` (prime-order subgroup).
+    pub fn is_in_prime_subgroup(&self) -> bool {
+        !self.is_identity()
+            && self
+                .scalar_mul_biguint(crate::math::subgroup_order())
+                .is_identity()
+    }
+
     /// Verifies projective curve equation: (-X^2 + Y^2)*Z^2 == Z^4 + d*X^2*Y^2.
     pub fn is_on_curve(&self) -> bool {
         let x2 = self.x.square();

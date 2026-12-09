@@ -335,6 +335,8 @@ pub struct AuditReport {
     pub classical_rho_bits: Option<u32>,
     pub hypothetical_sub_sqrt_bits: Option<u32>,
     pub quantum_resistance: QuantumResistance,
+    pub pk_encoding_validated: bool,
+    pub signature_verified: bool,
     pub recommendation: &'static str,
     pub note: &'static str,
 }
@@ -537,6 +539,17 @@ pub fn audit_der(der: &[u8]) -> Result<AuditReport> {
         None
     };
     let profile = classify_oid(&sig_oid, issuer_rsa_bits);
+    let pk_encoding_validated = if pk_oid == OID_ED25519 {
+        spki.subject_public_key
+            .data
+            .as_ref()
+            .try_into()
+            .ok()
+            .and_then(|b: [u8; 32]| ExtendedPoint::decode(&b).ok())
+            .is_some()
+    } else {
+        false
+    };
 
     Ok(AuditReport {
         subject: x509.subject().to_string(),
@@ -552,6 +565,8 @@ pub fn audit_der(der: &[u8]) -> Result<AuditReport> {
         classical_rho_bits: profile.classical_rho_bits,
         hypothetical_sub_sqrt_bits: profile.hypothetical_sub_sqrt_bits,
         quantum_resistance: profile.quantum_resistance,
+        pk_encoding_validated,
+        signature_verified: false,
         recommendation: profile.recommendation,
         note: profile.note,
     })

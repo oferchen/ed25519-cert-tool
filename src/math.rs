@@ -673,4 +673,36 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn test_scalar_barrett_boundaries_and_wide_inputs() {
+        let l = subgroup_order();
+        let mut boundary_cases: Vec<Vec<u8>> = vec![
+            vec![],
+            vec![0],
+            vec![1],
+            (l - BigUint::one()).to_bytes_le(),
+            l.to_bytes_le(),
+            (l + BigUint::one()).to_bytes_le(),
+            vec![0xff; 32], // 2^256 - 1
+            (BigUint::one() << 256u32).to_bytes_le(),
+            vec![0xff; 64], // 2^512 - 1
+            vec![0xaa; 65], // >64B fallback path
+            vec![0xff; 96], // >64B fallback path
+        ];
+        // Also test (l - 1)^2
+        boundary_cases.push(((l - BigUint::one()) * (l - BigUint::one())).to_bytes_le());
+
+        for bytes in boundary_cases {
+            let s = Scalar::from_bytes_le_mod_order(&bytes);
+            let expected = BigUint::from_bytes_le(&bytes) % l;
+            assert_eq!(BigUint::from_bytes_le(&s.to_bytes_le()), expected);
+
+            let l_minus_1 = Scalar::from_bytes_le_mod_order(&(l - BigUint::one()).to_bytes_le());
+            assert_eq!(
+                BigUint::from_bytes_le(&s.mul(&l_minus_1).to_bytes_le()),
+                (&expected * (l - BigUint::one())) % l
+            );
+        }
+    }
 }
