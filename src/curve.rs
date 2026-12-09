@@ -134,12 +134,42 @@ impl ExtendedPoint {
         }
     }
 
-    /// Fixed 4-bit window scalar multiplication using a 16-entry stack table (0 heap allocations).
-    #[inline]
-    fn scalar_mul_bits(&self, bits: u64, bit_at: impl Fn(u64) -> bool) -> Self {
-        if bits == 0 {
-            return Self::IDENTITY;
+    /// Constant-time conditional select between `self` (`choice == 0`) and `other` (`choice == 1`).
+    #[inline(always)]
+    fn ct_select(&self, other: &Self, choice: u64) -> Self {
+        let mask = 0u64.wrapping_sub(choice & 1);
+        let sel = |a: FieldElement, b: FieldElement| {
+            FieldElement([
+                a.0[0] ^ (mask & (a.0[0] ^ b.0[0])),
+                a.0[1] ^ (mask & (a.0[1] ^ b.0[1])),
+                a.0[2] ^ (mask & (a.0[2] ^ b.0[2])),
+                a.0[3] ^ (mask & (a.0[3] ^ b.0[3])),
+                a.0[4] ^ (mask & (a.0[4] ^ b.0[4])),
+            ])
+        };
+        Self {
+            x: sel(self.x, other.x),
+            y: sel(self.y, other.y),
+            z: sel(self.z, other.z),
+            t: sel(self.t, other.t),
         }
+    }
+
+    /// Constant-time table lookup scanning all 16 entries without secret-dependent indexing.
+    #[inline]
+    fn ct_table_lookup(table: &[Self; 16], index: usize) -> Self {
+        let mut res = Self::IDENTITY;
+        let idx = index as u64;
+        for (i, entry) in table.iter().enumerate() {
+            let diff = (i as u64) ^ idx;
+            let eq = 1 ^ ((diff | diff.wrapping_neg()) >> 63);
+            res = res.ct_select(entry, eq);
+        }
+        res
+    }
+
+    #[inline]
+    fn build_window_table(&self) -> [Self; 16] {
         let mut table = [Self::IDENTITY; 16];
         table[1] = *self;
         for i in 2..16 {
@@ -149,7 +179,30 @@ impl ExtendedPoint {
                 table[i - 1].add(self)
             };
         }
+        table
+    }
 
+    /// Constant-time fixed 4-bit window scalar multiplication (fixed 64 windows, 0 secret branches).
+    pub fn scalar_mul(&self, k: &Scalar) -> Self {
+        let table = self.build_window_table();
+        let mut acc = Self::IDENTITY;
+        for w in (0..64usize).rev() {
+            if w < 63 {
+                acc = acc.double().double().double().double();
+            }
+            let nib = ((k.0[w / 16] >> ((w % 16) * 4)) & 0x0f) as usize;
+            acc = acc.add(&Self::ct_table_lookup(&table, nib));
+        }
+        acc
+    }
+
+    /// Unreduced `BigUint` scalar multiplication (used for proving `[l]B == O`).
+    pub fn scalar_mul_biguint(&self, k: &BigUint) -> Self {
+        let bits = k.bits();
+        if bits == 0 {
+            return Self::IDENTITY;
+        }
+        let table = self.build_window_table();
         let num_windows = bits.div_ceil(4);
         let mut acc = Self::IDENTITY;
         for w in (0..num_windows).rev() {
@@ -161,7 +214,7 @@ impl ExtendedPoint {
             for offset in (0..4).rev() {
                 nib <<= 1;
                 let idx = base + offset;
-                if idx < bits && bit_at(idx) {
+                if idx < bits && k.bit(idx) {
                     nib |= 1;
                 }
             }
@@ -170,15 +223,6 @@ impl ExtendedPoint {
             }
         }
         acc
-    }
-
-    pub fn scalar_mul(&self, k: &Scalar) -> Self {
-        self.scalar_mul_bits(k.bits(), |i| k.bit(i))
-    }
-
-    /// Unreduced `BigUint` scalar multiplication (used for proving `[l]B == O`).
-    pub fn scalar_mul_biguint(&self, k: &BigUint) -> Self {
-        self.scalar_mul_bits(k.bits(), |i| k.bit(i))
     }
 
     /// 2-bit joint-window Shamir's trick: computes `[a]P + [b]Q` with 33% fewer additions.
@@ -232,10 +276,11 @@ impl ExtendedPoint {
         out
     }
 
-    /// RFC 8032 Section 5.1.3 point decompression using pow22523.
+    /// Strict RFC 8032 Section 5.1.3 point decompression (rejects noncanonical `y >= p` and `-0`).
     pub fn decode(bytes: &[u8; 32]) -> Result<Self> {
         let x_sign_odd = (bytes[31] & 0x80) != 0;
-        let y = FieldElement::from_bytes(bytes);
+        let y =
+            FieldElement::from_bytes_canonical(bytes).ok_or(CryptoError::InvalidPointEncoding)?;
 
         let y2 = y.square();
         let u = y2.sub(FieldElement::ONE);
@@ -253,6 +298,10 @@ impl ExtendedPoint {
             } else {
                 return Err(CryptoError::InvalidPointEncoding);
             }
+        }
+
+        if x.is_zero() && x_sign_odd {
+            return Err(CryptoError::InvalidPointEncoding);
         }
 
         if x.is_odd() != x_sign_odd {
@@ -320,5 +369,31 @@ mod tests {
         let zero = Scalar::from_bytes_le_mod_order(&[0u8; 32]);
         assert!(base.scalar_mul(&zero).is_identity());
         assert!(ExtendedPoint::double_scalar_mul(&zero, &p, &zero, &q).is_identity());
+
+        // Adversarial decoding: reject noncanonical y >= p (y == p and y == p + 1)
+        let noncanonical_p: [u8; 32] = [
+            0xed, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+            0xff, 0xff, 0xff, 0x7f,
+        ];
+        assert!(matches!(
+            ExtendedPoint::decode(&noncanonical_p),
+            Err(CryptoError::InvalidPointEncoding)
+        ));
+        let mut noncanonical_p1 = noncanonical_p;
+        noncanonical_p1[0] = 0xee;
+        assert!(matches!(
+            ExtendedPoint::decode(&noncanonical_p1),
+            Err(CryptoError::InvalidPointEncoding)
+        ));
+
+        // Adversarial decoding: reject negative zero (y = 1, x = 0, sign bit = 1)
+        let mut neg_zero_identity = [0u8; 32];
+        neg_zero_identity[0] = 1;
+        neg_zero_identity[31] = 0x80;
+        assert!(matches!(
+            ExtendedPoint::decode(&neg_zero_identity),
+            Err(CryptoError::InvalidPointEncoding)
+        ));
     }
 }

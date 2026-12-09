@@ -249,5 +249,41 @@ mod tests {
             sub_limbs_5_biased(a, bias, b),
             scalar::sub_limbs_5_biased(a, bias, b)
         );
+
+        // Randomized + carry-boundary property checks
+        const MASK51: u64 = (1u64 << 51) - 1;
+        const BIAS: [u64; 5] = [
+            (1u64 << 52) - 38,
+            (1u64 << 52) - 2,
+            (1u64 << 52) - 2,
+            (1u64 << 52) - 2,
+            (1u64 << 52) - 2,
+        ];
+        let boundary_vals = [0u64, 1, MASK51 - 1, MASK51, MASK51 + 1, (1u64 << 52) - 38];
+        let mut state: u64 = 0x123456789abcdef0;
+        let mut next_u64 = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+
+        for iter in 0..512 {
+            let mut x = [0u64; 5];
+            let mut y = [0u64; 5];
+            for i in 0..5 {
+                x[i] = if iter < boundary_vals.len() {
+                    boundary_vals[iter]
+                } else {
+                    next_u64() & MASK51
+                };
+                y[i] = next_u64() & MASK51;
+            }
+            assert_eq!(add_limbs_5(x, y), scalar::add_limbs_5(x, y));
+            assert_eq!(
+                sub_limbs_5_biased(x, BIAS, y),
+                scalar::sub_limbs_5_biased(x, BIAS, y)
+            );
+        }
     }
 }
