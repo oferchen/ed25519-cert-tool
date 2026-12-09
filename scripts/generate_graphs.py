@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Generate README architecture and security-margin graphs in assets/."""
+"""Generate README architecture, security-margin, and CI report graphs."""
 
-from pathlib import Path
+import argparse
 import os
+from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 ASSETS_DIR = ROOT_DIR / "assets"
-ASSETS_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def load_font(size: int, bold: bool = False):
@@ -339,6 +339,17 @@ def generate_report_image() -> None:
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Generate README and CI report images.")
+    parser.add_argument(
+        "--out-dir",
+        type=Path,
+        default=ASSETS_DIR,
+        help="Output directory for generated PNGs (default: assets/)",
+    )
+    args = parser.parse_args()
+    ASSETS_DIR = args.out_dir
+    ASSETS_DIR.mkdir(parents=True, exist_ok=True)
+
     generate_security_margins()
     generate_optimization_architecture()
     generate_report_image()
