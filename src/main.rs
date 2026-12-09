@@ -7,9 +7,9 @@ use clap::Parser;
 use cli::{Cli, Commands};
 use ed25519_cert_tool::cert;
 use ed25519_cert_tool::curve::ExtendedPoint;
-use ed25519_cert_tool::ed25519::{Ed25519Scheme, Signature, SignatureScheme};
+use ed25519_cert_tool::ed25519::{Ed25519Scheme, Signature, SignatureScheme, SigningKey};
 use ed25519_cert_tool::error::{CryptoError, Result};
-use ed25519_cert_tool::math::{subgroup_order, Scalar};
+use ed25519_cert_tool::math::subgroup_order;
 use ed25519_cert_tool::simd;
 
 fn decode_fixed<const N: usize>(hex_str: &str) -> Result<[u8; N]> {
@@ -40,16 +40,23 @@ fn run(cli: Cli) -> Result<()> {
             );
         }
 
-        Commands::Sign {
-            secret_hex,
-            message,
-        } => {
-            let secret_bytes = decode_fixed::<32>(&secret_hex)?;
-            let secret = Scalar::from_bytes_le_mod_order(&secret_bytes);
-            let pub_key = scheme.public_key(&secret);
-            let sig = scheme.sign(&secret, b"deterministic-prefix", message.as_bytes());
+        Commands::Sign { seed_file, message } => {
+            let raw = std::fs::read(&seed_file)?;
+            let seed: [u8; 32] = if raw.len() == 32 {
+                raw.try_into().expect("32 bytes")
+            } else {
+                let text = std::str::from_utf8(&raw)
+                    .map_err(|e| CryptoError::X509Parse(e.to_string()))?
+                    .trim();
+                decode_fixed::<32>(text)?
+            };
+            let signing_key = SigningKey::from_bytes(&seed);
+            let sig = signing_key.sign(message.as_bytes());
 
-            println!("pubkey_hex: {}", hex::encode(pub_key.encode()));
+            println!(
+                "pubkey_hex: {}",
+                hex::encode(signing_key.verifying_key_bytes())
+            );
             println!("sig_hex:    {}", hex::encode(sig.to_bytes()));
         }
 
@@ -158,11 +165,11 @@ mod tests {
     #[test]
     fn test_sign_and_verify_roundtrip() {
         let scheme = Ed25519Scheme::default();
-        let secret = Scalar::from_bytes_le_mod_order(&[42u8; 32]);
-        let pub_key = scheme.public_key(&secret);
+        let signing_key = SigningKey::from_bytes(&[42u8; 32]);
+        let pub_key = signing_key.public_key();
         let msg = b"DER-encoded X.509 tbsCertificate";
 
-        let sig = scheme.sign(&secret, b"test-prefix", msg);
+        let sig = signing_key.sign(msg);
         assert!(scheme.verify(&pub_key, msg, &sig));
         assert!(!scheme.verify(&pub_key, b"tampered", &sig));
     }
@@ -187,25 +194,23 @@ mod tests {
         })
         .unwrap();
 
-        // Sign & Verify
-        let sec_bytes = [7u8; 32];
-        let sec_hex = hex::encode(sec_bytes);
+        // Sign & Verify via seed file (no CLI secret exposure)
+        let dir = std::env::temp_dir();
+        let seed_path = dir.join("ed25519_cli_seed.hex");
+        let seed_bytes = [7u8; 32];
+        std::fs::write(&seed_path, hex::encode(seed_bytes)).unwrap();
         run(Cli {
             command: Commands::Sign {
-                secret_hex: sec_hex,
+                seed_file: seed_path.clone(),
                 message: "hello".to_string(),
             },
         })
         .unwrap();
+        let _ = std::fs::remove_file(&seed_path);
 
-        let scheme = Ed25519Scheme::default();
-        let sec = Scalar::from_bytes_le_mod_order(&sec_bytes);
-        let pub_hex = hex::encode(scheme.public_key(&sec).encode());
-        let sig_hex = hex::encode(
-            scheme
-                .sign(&sec, b"deterministic-prefix", b"hello")
-                .to_bytes(),
-        );
+        let root_sk = SigningKey::from_bytes(&seed_bytes);
+        let pub_hex = hex::encode(root_sk.verifying_key_bytes());
+        let sig_hex = hex::encode(root_sk.sign(b"hello").to_bytes());
 
         run(Cli {
             command: Commands::Verify {
@@ -282,14 +287,14 @@ mod tests {
                 parts.push(tlv(0xa3, &tlv(0x30, &ext)));
             }
             let tbs = tlv(0x30, &parts.concat());
-            let sig = scheme.sign(&sec, b"cli-test", &tbs).to_bytes();
+            let sig = root_sk.sign(&tbs).to_bytes();
             tlv(0x30, &[tbs, oid_ed, bit_str(&sig)].concat())
         };
 
-        let root_pub = scheme.public_key(&sec).encode();
+        let root_pub = root_sk.verifying_key_bytes();
         let root_der = build_cert("RootCA", "RootCA", true, &root_pub);
-        let leaf_sec = Scalar::from_bytes_le_mod_order(&[8u8; 32]);
-        let leaf_pub = scheme.public_key(&leaf_sec).encode();
+        let leaf_sk = SigningKey::from_bytes(&[8u8; 32]);
+        let leaf_pub = leaf_sk.verifying_key_bytes();
         let leaf_der = build_cert("Leaf", "RootCA", false, &leaf_pub);
 
         let dir = std::env::temp_dir();

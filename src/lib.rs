@@ -4,16 +4,13 @@
 //! # Example
 //!
 //! ```
-//! use ed25519_cert_tool::ed25519::{Ed25519Scheme, SignatureScheme};
-//! use ed25519_cert_tool::math::Scalar;
+//! use ed25519_cert_tool::ed25519::{Ed25519Scheme, SignatureScheme, SigningKey};
 //!
-//! let scheme = Ed25519Scheme::default();
-//! let secret = Scalar::from_bytes_le_mod_order(&[42u8; 32]);
-//! let public_key = scheme.public_key(&secret);
+//! let signing_key = SigningKey::from_bytes(&[42u8; 32]);
 //! let msg = b"RFC 8032 test payload";
 //!
-//! let sig = scheme.sign(&secret, b"prefix", msg);
-//! assert!(scheme.verify(&public_key, msg, &sig));
+//! let sig = signing_key.sign(msg);
+//! assert!(Ed25519Scheme::default().verify(&signing_key.public_key(), msg, &sig));
 //! ```
 
 #![allow(clippy::should_implement_trait)]

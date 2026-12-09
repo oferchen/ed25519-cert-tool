@@ -19,10 +19,10 @@ pub enum Commands {
     /// Run mathematical invariants: B on curve, `[l]B == O`, RFC 8032 compression round-trip
     ProveMath,
 
-    /// Sign a raw payload with a 32-byte secret scalar (hex)
+    /// Sign a raw payload using a 32-byte RFC 8032 seed read from a file (raw 32 bytes or 64-char hex)
     Sign {
         #[arg(long)]
-        secret_hex: String,
+        seed_file: PathBuf,
         #[arg(long)]
         message: String,
     },

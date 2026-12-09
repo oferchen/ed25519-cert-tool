@@ -11,6 +11,11 @@ use x509_parser::parse_x509_certificate;
 /// RFC 8410 OID for id-Ed25519.
 pub const OID_ED25519: &str = "1.3.101.112";
 
+/// Maximum accepted DER/PEM input size (1 MiB) to bound parser memory/CPU.
+pub const MAX_INPUT_BYTES: usize = 1024 * 1024;
+/// Maximum number of certificates in a single PEM bundle.
+pub const MAX_BUNDLE_CERTS: usize = 256;
+
 #[derive(Debug)]
 pub struct Ed25519Cert {
     pub subject: String,
@@ -29,19 +34,53 @@ pub struct Ed25519Cert {
 
 impl Ed25519Cert {
     pub fn from_der(der: &[u8]) -> Result<Self> {
-        let (_, x509) =
+        if der.len() > MAX_INPUT_BYTES {
+            return Err(CryptoError::X509Parse(format!(
+                "DER certificate exceeds {MAX_INPUT_BYTES} byte limit"
+            )));
+        }
+
+        let (rem, x509) =
             parse_x509_certificate(der).map_err(|e| CryptoError::X509Parse(e.to_string()))?;
+        if !rem.is_empty() {
+            return Err(CryptoError::X509Parse(format!(
+                "trailing {} bytes after DER certificate",
+                rem.len()
+            )));
+        }
 
         let sig_oid = x509.signature_algorithm.algorithm.to_id_string();
         if sig_oid != OID_ED25519 {
             return Err(CryptoError::UnsupportedOid { oid: sig_oid });
+        }
+        if x509.signature_algorithm.parameters.is_some()
+            || x509.tbs_certificate.signature.parameters.is_some()
+        {
+            return Err(CryptoError::X509Parse(
+                "RFC 8410 requires absent parameters on Ed25519 signatureAlgorithm".into(),
+            ));
+        }
+        if x509.tbs_certificate.signature.algorithm != x509.signature_algorithm.algorithm {
+            return Err(CryptoError::X509Parse(
+                "inner TBS signature algorithm does not match outer signatureAlgorithm".into(),
+            ));
         }
 
         let pk_oid = x509.public_key().algorithm.algorithm.to_id_string();
         if pk_oid != OID_ED25519 {
             return Err(CryptoError::UnsupportedOid { oid: pk_oid });
         }
+        if x509.public_key().algorithm.parameters.is_some() {
+            return Err(CryptoError::X509Parse(
+                "RFC 8410 requires absent parameters on Ed25519 subjectPublicKeyInfo".into(),
+            ));
+        }
 
+        if x509.public_key().subject_public_key.unused_bits != 0 {
+            return Err(CryptoError::X509Parse(
+                "non-zero unused bits in Ed25519 subjectPublicKey".into(),
+            ));
+        }
         let pk_raw = x509.public_key().subject_public_key.data.as_ref();
         let pk_bytes: [u8; 32] = pk_raw.try_into().map_err(|_| CryptoError::InvalidLength {
             expected: 32,
@@ -49,6 +88,11 @@ impl Ed25519Cert {
         })?;
         let public_key = ExtendedPoint::decode(&pk_bytes)?;
 
+        if x509.signature_value.unused_bits != 0 {
+            return Err(CryptoError::X509Parse(
+                "non-zero unused bits in Ed25519 signatureValue".into(),
+            ));
+        }
         let sig_raw = x509.signature_value.data.as_ref();
         let sig_bytes: [u8; 64] = sig_raw.try_into().map_err(|_| CryptoError::InvalidLength {
             expected: 64,
@@ -93,16 +137,28 @@ impl Ed25519Cert {
 }
 
 pub fn load_der_blocks(path: &Path) -> Result<Vec<Vec<u8>>> {
+    let meta = fs::metadata(path)?;
+    if meta.len() as usize > MAX_INPUT_BYTES {
+        return Err(CryptoError::X509Parse(format!(
+            "input file exceeds {MAX_INPUT_BYTES} byte limit"
+        )));
+    }
     let raw = fs::read(path)?;
     if raw.windows(11).any(|w| w == b"-----BEGIN ") {
         let blocks = pem::parse_many(&raw).map_err(|e| CryptoError::X509Parse(e.to_string()))?;
         let ders: Vec<Vec<u8>> = blocks
             .into_iter()
             .filter(|b| b.tag() == "CERTIFICATE")
+            .take(MAX_BUNDLE_CERTS + 1)
             .map(|b| b.into_contents())
             .collect();
         if ders.is_empty() {
             return Err(CryptoError::EmptyBundle);
+        }
+        if ders.len() > MAX_BUNDLE_CERTS {
+            return Err(CryptoError::X509Parse(format!(
+                "PEM bundle exceeds {MAX_BUNDLE_CERTS} certificate limit"
+            )));
         }
         Ok(ders)
     } else {
@@ -183,7 +239,13 @@ pub fn verify_chain_at<S: SignatureScheme>(
                     reason: "invalid Ed25519 signature".into(),
                 });
             }
-        } else if cert.is_self_signed && !cert.verify_with_issuer(scheme, &cert.public_key) {
+        } else if !cert.is_self_signed {
+            return Err(CryptoError::ChainVerificationFailed {
+                index: i,
+                subject: cert.subject.clone(),
+                reason: "terminal certificate is not self-signed; cannot verify without an explicit trust anchor".into(),
+            });
+        } else if !cert.verify_with_issuer(scheme, &cert.public_key) {
             return Err(CryptoError::ChainVerificationFailed {
                 index: i,
                 subject: cert.subject.clone(),
@@ -394,7 +456,13 @@ pub fn audit_der(der: &[u8]) -> Result<AuditReport> {
     };
     let pk_bits = rsa_bits.unwrap_or_else(|| spki.subject_public_key.data.len() * 8);
 
-    let profile = classify_oid(&sig_oid, rsa_bits);
+    // Only attribute subject RSA modulus size to the signature if the cert is self-issued.
+    let issuer_rsa_bits = if x509.subject().as_raw() == x509.issuer().as_raw() {
+        rsa_bits
+    } else {
+        None
+    };
+    let profile = classify_oid(&sig_oid, issuer_rsa_bits);
     let pk_alg_name = classify_pk_alg(&pk_oid, pk_curve_oid.as_deref());
 
     Ok(AuditReport {
@@ -452,8 +520,7 @@ pub fn audit_der_batch(ders: &[Vec<u8>]) -> Result<Vec<AuditReport>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ed25519::Ed25519Scheme;
-    use crate::math::Scalar;
+    use crate::ed25519::{Ed25519Scheme, SigningKey};
 
     fn der_tlv(tag: u8, val: &[u8]) -> Vec<u8> {
         let mut out = vec![tag];
@@ -502,7 +569,7 @@ mod tests {
         sig_oid_bytes: &[u8],
         pk_oid_bytes: &[u8],
         pub_key_bytes: &[u8],
-        signer_secret: Option<&Scalar>,
+        signer_key: Option<&SigningKey>,
     ) -> Vec<u8> {
         let version = der_tlv(0xa0, &der_tlv(0x02, &[0x02])); // v3
         let serial = der_tlv(0x02, &[0x01]);
@@ -547,11 +614,8 @@ mod tests {
         }
 
         let tbs_der = der_tlv(0x30, &tbs_parts.concat());
-        let sig_bytes = match signer_secret {
-            Some(sec) => Ed25519Scheme::default()
-                .sign(sec, b"test-cert", &tbs_der)
-                .to_bytes()
-                .to_vec(),
+        let sig_bytes = match signer_key {
+            Some(sk) => sk.sign(&tbs_der).to_bytes().to_vec(),
             None => vec![0u8; 64],
         };
 
@@ -611,10 +675,10 @@ mod tests {
     #[test]
     fn test_cert_parsing_chain_and_audit() {
         let scheme = Ed25519Scheme::default();
-        let root_sec = Scalar::from_bytes_le_mod_order(&[1u8; 32]);
-        let root_pub = scheme.public_key(&root_sec).encode();
-        let leaf_sec = Scalar::from_bytes_le_mod_order(&[2u8; 32]);
-        let leaf_pub = scheme.public_key(&leaf_sec).encode();
+        let root_sk = SigningKey::from_bytes(&[1u8; 32]);
+        let root_pub = root_sk.verifying_key_bytes();
+        let leaf_sk = SigningKey::from_bytes(&[2u8; 32]);
+        let leaf_pub = leaf_sk.verifying_key_bytes();
 
         let root_der = build_test_cert_der(
             "RootCA",
@@ -623,7 +687,7 @@ mod tests {
             OID_ED25519_BYTES,
             OID_ED25519_BYTES,
             &root_pub,
-            Some(&root_sec),
+            Some(&root_sk),
         );
         let leaf_der = build_test_cert_der(
             "Leaf",
@@ -632,14 +696,29 @@ mod tests {
             OID_ED25519_BYTES,
             OID_ED25519_BYTES,
             &leaf_pub,
-            Some(&root_sec),
+            Some(&root_sk),
         );
+
+        // Trailing DER bytes must be rejected
+        let mut trailing = root_der.clone();
+        trailing.push(0x00);
+        assert!(matches!(
+            Ed25519Cert::from_der(&trailing),
+            Err(CryptoError::X509Parse(_))
+        ));
 
         let root = Ed25519Cert::from_der(&root_der).unwrap();
         let leaf = Ed25519Cert::from_der(&leaf_der).unwrap();
         assert!(root.is_ca && root.is_self_signed);
         assert!(!leaf.is_ca && !leaf.is_self_signed);
         assert!(verify_chain(&scheme, &[leaf, root]).is_ok());
+
+        // Non-self-signed terminal cert must be rejected
+        let standalone_leaf = Ed25519Cert::from_der(&leaf_der).unwrap();
+        assert!(matches!(
+            verify_chain(&scheme, &[standalone_leaf]),
+            Err(CryptoError::ChainVerificationFailed { .. })
+        ));
 
         // Audit DER
         let report = audit_der(&root_der).unwrap();
@@ -667,7 +746,7 @@ mod tests {
             OID_ED25519_BYTES,
             OID_ED25519_BYTES,
             &leaf_pub,
-            Some(&leaf_sec), // wrong signer
+            Some(&leaf_sk), // wrong signer
         );
         let bad_leaf = Ed25519Cert::from_der(&bad_leaf_der).unwrap();
         let root2 = Ed25519Cert::from_der(&root_der).unwrap();
@@ -683,7 +762,7 @@ mod tests {
             OID_ED25519_BYTES,
             OID_ED25519_BYTES,
             &root_pub,
-            Some(&leaf_sec), // wrong self-sig
+            Some(&leaf_sk), // wrong self-sig
         );
         let bad_root = Ed25519Cert::from_der(&bad_root_der).unwrap();
         assert!(matches!(
@@ -745,9 +824,8 @@ mod tests {
 
     #[test]
     fn test_pem_and_der_file_loading() {
-        let scheme = Ed25519Scheme::default();
-        let sec = Scalar::from_bytes_le_mod_order(&[5u8; 32]);
-        let pub_k = scheme.public_key(&sec).encode();
+        let sk = SigningKey::from_bytes(&[5u8; 32]);
+        let pub_k = sk.verifying_key_bytes();
         let der = build_test_cert_der(
             "FileTest",
             "FileTest",
@@ -755,7 +833,7 @@ mod tests {
             OID_ED25519_BYTES,
             OID_ED25519_BYTES,
             &pub_k,
-            Some(&sec),
+            Some(&sk),
         );
 
         let dir = std::env::temp_dir();
@@ -844,10 +922,10 @@ mod tests {
         const OID_SHA1_RSA_BYTES: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x05];
 
         let scheme = Ed25519Scheme::default();
-        let root_sec = Scalar::from_bytes_le_mod_order(&[11u8; 32]);
-        let root_pub = scheme.public_key(&root_sec).encode();
-        let leaf_sec = Scalar::from_bytes_le_mod_order(&[12u8; 32]);
-        let leaf_pub = scheme.public_key(&leaf_sec).encode();
+        let root_sk = SigningKey::from_bytes(&[11u8; 32]);
+        let root_pub = root_sk.verifying_key_bytes();
+        let leaf_sk = SigningKey::from_bytes(&[12u8; 32]);
+        let leaf_pub = leaf_sk.verifying_key_bytes();
 
         let root_ed = build_test_cert_der(
             "EdRoot",
@@ -856,7 +934,7 @@ mod tests {
             OID_ED25519_BYTES,
             OID_ED25519_BYTES,
             &root_pub,
-            Some(&root_sec),
+            Some(&root_sk),
         );
         let leaf_ed = build_test_cert_der(
             "EdLeaf",
@@ -865,7 +943,7 @@ mod tests {
             OID_ED25519_BYTES,
             OID_ED25519_BYTES,
             &leaf_pub,
-            Some(&root_sec),
+            Some(&root_sk),
         );
         let p256_der = build_test_cert_der(
             "P256",
@@ -958,7 +1036,7 @@ mod tests {
             OID_ED25519_BYTES,
             OID_ED25519_BYTES,
             &leaf_pub,
-            Some(&root_sec),
+            Some(&root_sk),
         );
         let wrong_issuer_leaf = Ed25519Cert::from_der(&wrong_issuer_leaf_der).unwrap();
         let valid_root = Ed25519Cert::from_der(&root_ed).unwrap();

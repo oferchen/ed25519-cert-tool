@@ -17,9 +17,9 @@ pub fn subgroup_order() -> &'static BigUint {
     })
 }
 
-/// Stack-allocated element of F_{2^255 - 19} in radix-2^51 (5 x 51 = 255 bits).
+/// Stack-allocated element of `F_{2^255 - 19}` in radix-2^51 (5 x 51 = 255 bits).
 #[derive(Clone, Copy, Debug)]
-pub struct FieldElement(pub [u64; 5]);
+pub struct FieldElement([u64; 5]);
 
 impl PartialEq for FieldElement {
     #[inline]
@@ -269,6 +269,19 @@ impl FieldElement {
     pub fn is_zero(self) -> bool {
         self.to_bytes() == [0u8; 32]
     }
+
+    /// Constant-time conditional select: returns `self` if `choice == 0`, `other` if `choice == 1`.
+    #[inline(always)]
+    pub(crate) fn ct_select(self, other: Self, choice: u64) -> Self {
+        let mask = 0u64.wrapping_sub(choice & 1);
+        Self([
+            self.0[0] ^ (mask & (self.0[0] ^ other.0[0])),
+            self.0[1] ^ (mask & (self.0[1] ^ other.0[1])),
+            self.0[2] ^ (mask & (self.0[2] ^ other.0[2])),
+            self.0[3] ^ (mask & (self.0[3] ^ other.0[3])),
+            self.0[4] ^ (mask & (self.0[4] ^ other.0[4])),
+        ])
+    }
 }
 
 /// Subgroup order `l = 2^252 + 27742317777372353535851937790883648493` in little-endian `[u64; 4]`.
@@ -281,7 +294,7 @@ const L_LIMBS: [u64; 4] = [
 
 /// Constant-time, stack-allocated scalar in `Z_l` (`[u64; 4]`, little-endian).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Scalar(pub [u64; 4]);
+pub struct Scalar([u64; 4]);
 
 impl Scalar {
     pub const ZERO: Self = Self([0, 0, 0, 0]);
@@ -419,6 +432,12 @@ impl Scalar {
             }
         }
         0
+    }
+
+    /// Returns the 4-bit window `w` (`0..64`) for constant-time windowed scalar multiplication.
+    #[inline(always)]
+    pub(crate) fn nibble_at(&self, w: usize) -> usize {
+        ((self.0[w / 16] >> ((w % 16) * 4)) & 0x0f) as usize
     }
 }
 

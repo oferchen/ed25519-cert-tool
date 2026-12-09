@@ -35,10 +35,10 @@ fn sqrt_neg1() -> FieldElement {
 /// Extended Twisted Edwards point (X : Y : Z : T) where x = X/Z, y = Y/Z, xy = T/Z.
 #[derive(Clone, Copy, Debug)]
 pub struct ExtendedPoint {
-    pub x: FieldElement,
-    pub y: FieldElement,
-    pub z: FieldElement,
-    pub t: FieldElement,
+    x: FieldElement,
+    y: FieldElement,
+    z: FieldElement,
+    t: FieldElement,
 }
 
 impl PartialEq for ExtendedPoint {
@@ -137,21 +137,11 @@ impl ExtendedPoint {
     /// Constant-time conditional select between `self` (`choice == 0`) and `other` (`choice == 1`).
     #[inline(always)]
     fn ct_select(&self, other: &Self, choice: u64) -> Self {
-        let mask = 0u64.wrapping_sub(choice & 1);
-        let sel = |a: FieldElement, b: FieldElement| {
-            FieldElement([
-                a.0[0] ^ (mask & (a.0[0] ^ b.0[0])),
-                a.0[1] ^ (mask & (a.0[1] ^ b.0[1])),
-                a.0[2] ^ (mask & (a.0[2] ^ b.0[2])),
-                a.0[3] ^ (mask & (a.0[3] ^ b.0[3])),
-                a.0[4] ^ (mask & (a.0[4] ^ b.0[4])),
-            ])
-        };
         Self {
-            x: sel(self.x, other.x),
-            y: sel(self.y, other.y),
-            z: sel(self.z, other.z),
-            t: sel(self.t, other.t),
+            x: self.x.ct_select(other.x, choice),
+            y: self.y.ct_select(other.y, choice),
+            z: self.z.ct_select(other.z, choice),
+            t: self.t.ct_select(other.t, choice),
         }
     }
 
@@ -190,7 +180,7 @@ impl ExtendedPoint {
             if w < 63 {
                 acc = acc.double().double().double().double();
             }
-            let nib = ((k.0[w / 16] >> ((w % 16) * 4)) & 0x0f) as usize;
+            let nib = k.nibble_at(w);
             acc = acc.add(&Self::ct_table_lookup(&table, nib));
         }
         acc
