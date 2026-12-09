@@ -49,7 +49,7 @@ pub enum Commands {
         bundle: PathBuf,
     },
 
-    /// Audit any X.509 certificate (PEM/DER) against Dec 2026 O(n^{1/3}) and PQC risk tiers
+    /// Audit any X.509 certificate (PEM/DER) against classical, O(n^{1/3}), and PQC risk tiers
     Audit {
         #[arg(long)]
         cert: PathBuf,

@@ -25,10 +25,13 @@ Ed25519 has group order $|E(\mathbb{F}_p)| = 8\ell$ (cofactor $h = 8$), where th
 $$\ell = 2^{252} + 27742317777372353535851937790883648493$$
 `Scalar(BigUint)` implements modular arithmetic ($\text{add}$, $\text{mul}$, $\text{neg}$) modulo $\ell$ and enforces canonical $0 \le S < \ell$ during signature decoding (`from_bytes_le_strict`).
 
-### 3. Twisted Edwards Curve & Extended Coordinates (`src/curve.rs`)
+### 3. Twisted Edwards Curve, Birational Equivalence & Extended Coordinates (`src/curve.rs`)
 
 Ed25519 is the Twisted Edwards curve over $\mathbb{F}_p$ with $a = -1$ and $d = -121665 / 121666 \pmod p$:
 $$-x^2 + y^2 = 1 + d x^2 y^2 \pmod p$$
+It is birationally equivalent to the Montgomery curve **Curve25519** ($v^2 = u^3 + 486662 u^2 + u$) via:
+$$x = \sqrt{-486664}\,\frac{u}{v}, \qquad y = \frac{u - 1}{u + 1}$$
+which fixes the curve parameter $d = -\frac{486662 - 2}{486662 + 2} = -\frac{121665}{121666} \pmod p$ and gives the group order $|E(\mathbb{F}_p)| = 8\ell$.
 
 * **Extended Coordinates $(X : Y : Z : T)$**: `ExtendedPoint` represents affine $(x, y)$ as:
   $$x = \frac{X}{Z}, \quad y = \frac{Y}{Z}, \quad xy = \frac{T}{Z}$$
@@ -70,11 +73,16 @@ The `audit` subcommand (`src/cert.rs`) parses X.509 certificates (PEM, PEM bundl
 | `PostQuantumSafe` | FIPS 204 ML-DSA-44/65/87 (`2.16.840.1.101.3.4.3.17`/`.18`/`.19`) | $\ge 128$ bits | $\ge 128$ bits | Immune | No migration required |
 | `Other` | Unrecognized / legacy OIDs | Unknown | Unknown | Review | Inspect OID and key parameters manually |
 
-### Attack Surface Summary
+### Attack Surface & Modern Cryptanalytic Theory
 
-1. **ECDLP Sub-Sqrt Risk ($O(n^{1/3})$)**: 256-bit curves (Ed25519 $\approx 2^{252}$, P-256 $\approx 2^{256}$) drop from $\sim 126\text{--}128$ bits under Pollard's rho ($O(n^{1/2})$) to $\sim 84\text{--}85$ bits if an $O(n^{1/3})$ discrete-log attack applies, whereas P-384/Ed448/P-521 retain $\ge 128$ bits.
-2. **Quantum Attacks (Shor's Algorithm)**: All classical discrete-log and factoring schemes (Ed25519, Ed448, ECDSA, RSA) are broken in polynomial time by a cryptanalytically relevant quantum computer, motivating migration to lattice-based FIPS 204 ML-DSA.
-3. **Implementation & Torsion Considerations**: Cofactored verification ($[8](\dots) = \mathcal{O}$) prevents small-subgroup discrepancies on Curve25519. *(Note: `Ed25519Scheme::sign` is intended for educational/proving use and takes a pre-reduced `Scalar` + explicit `nonce_prefix` rather than RFC 8032 seed clamping.)*
+1. **Classical ECDLP: Generic $\Theta(\sqrt{n})$ vs. Index Calculus $O(n^{1/3})$**:
+   * In the Generic Group Model (Shoup 1997), any generic discrete-log algorithm requires $\Omega(\sqrt{\ell})$ group operations (matched by Pollard's rho / BSGS at $\sim 2^{126}$ for Ed25519 and $\sim 2^{128}$ for P-256).
+   * Faster $O(n^{1/3})$ or sub-exponential index-calculus attacks (e.g., Semaev summation polynomials) apply to **extension / small-characteristic fields** ($\mathbb{F}_{p^k}$ with $k \ge 3$, $\mathbb{F}_{2^m}$), **not** prime fields $\mathbb{F}_p$ like Curve25519 or P-256. `audit` nevertheless tracks $O(n^{1/3})$ as a conservative policy threshold: under it, 256-bit curves drop to $\sim 2^{84}\text{--}2^{85}$ operations, whereas P-384 / Ed448 / P-521 retain $\ge 128$ bits.
+2. **Quantum Attacks (Shor's Algorithm) & Post-Quantum Migration**:
+   * Shor's algorithm solves ECDLP and integer factorization in $O((\log n)^3)$ quantum gates (resource estimates by Roetteler et al. / Häner et al. place 256-bit ECC at $\sim 2{,}330$ logical qubits). While not practical on current hardware, harvest-now / long-lived PKI threats drive migration under **NSA CNSA 2.0** and **NIST FIPS 204 (ML-DSA)** (Module-LWE / Module-SIS lattice signatures, where best known classical and quantum BKZ Core-SVP attacks remain exponential: $\ge 128$-bit for ML-DSA-44, $\ge 192$-bit for ML-DSA-65, $\ge 256$-bit for ML-DSA-87).
+3. **SUF-CMA, Malleability & Cofactor Semantics**:
+   * Enforcing canonical $0 \le S < \ell$ (`Scalar::from_bytes_le_strict`) blocks signature malleability ($S \mapsto S + \ell$).
+   * Cofactored verification $[8]([S]B + [-k]A - R) = \mathcal{O}$ prevents small-subgroup verification mismatches across implementations on Curve25519. *(Note: `Ed25519Scheme::sign` is intended for educational/proving use and takes a pre-reduced `Scalar` + explicit `nonce_prefix` rather than RFC 8032 seed clamping.)*
 
 ---
 
