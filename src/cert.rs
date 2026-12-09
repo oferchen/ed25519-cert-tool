@@ -1,0 +1,626 @@
+use crate::curve::ExtendedPoint;
+use crate::ed25519::{Signature, SignatureScheme};
+use crate::error::{CryptoError, Result};
+use std::fs;
+use std::path::Path;
+use x509_parser::parse_x509_certificate;
+
+/// RFC 8410 OID for id-Ed25519.
+pub const OID_ED25519: &str = "1.3.101.112";
+
+#[derive(Debug)]
+pub struct Ed25519Cert {
+    pub subject: String,
+    pub issuer: String,
+    pub is_ca: bool,
+    pub is_self_signed: bool,
+    pub tbs_der: Vec<u8>,
+    pub public_key: ExtendedPoint,
+    pub signature: Signature,
+}
+
+impl Ed25519Cert {
+    pub fn from_der(der: &[u8]) -> Result<Self> {
+        let (_, x509) =
+            parse_x509_certificate(der).map_err(|e| CryptoError::X509Parse(e.to_string()))?;
+
+        let sig_oid = x509.signature_algorithm.algorithm.to_id_string();
+        if sig_oid != OID_ED25519 {
+            return Err(CryptoError::UnsupportedOid { oid: sig_oid });
+        }
+
+        let pk_oid = x509.public_key().algorithm.algorithm.to_id_string();
+        if pk_oid != OID_ED25519 {
+            return Err(CryptoError::UnsupportedOid { oid: pk_oid });
+        }
+
+        let pk_raw = x509.public_key().subject_public_key.data.as_ref();
+        let pk_bytes: [u8; 32] = pk_raw.try_into().map_err(|_| CryptoError::InvalidLength {
+            expected: 32,
+            actual: pk_raw.len(),
+        })?;
+        let public_key = ExtendedPoint::decode(&pk_bytes)?;
+
+        let sig_raw = x509.signature_value.data.as_ref();
+        let sig_bytes: [u8; 64] = sig_raw.try_into().map_err(|_| CryptoError::InvalidLength {
+            expected: 64,
+            actual: sig_raw.len(),
+        })?;
+        let signature = Signature::from_bytes(&sig_bytes)?;
+
+        let subject = x509.subject().to_string();
+        let issuer = x509.issuer().to_string();
+
+        Ok(Self {
+            is_self_signed: subject == issuer,
+            subject,
+            issuer,
+            is_ca: x509.is_ca(),
+            tbs_der: x509.tbs_certificate.as_ref().to_vec(),
+            public_key,
+            signature,
+        })
+    }
+
+    pub fn verify_with_issuer<S: SignatureScheme>(
+        &self,
+        scheme: &S,
+        issuer_key: &ExtendedPoint,
+    ) -> bool {
+        scheme.verify(issuer_key, &self.tbs_der, &self.signature)
+    }
+}
+
+pub fn load_der_blocks(path: &Path) -> Result<Vec<Vec<u8>>> {
+    let raw = fs::read(path)?;
+    if raw.windows(11).any(|w| w == b"-----BEGIN ") {
+        let blocks = pem::parse_many(&raw).map_err(|e| CryptoError::X509Parse(e.to_string()))?;
+        let ders: Vec<Vec<u8>> = blocks
+            .into_iter()
+            .filter(|b| b.tag() == "CERTIFICATE")
+            .map(|b| b.into_contents())
+            .collect();
+        if ders.is_empty() {
+            return Err(CryptoError::EmptyBundle);
+        }
+        Ok(ders)
+    } else {
+        Ok(vec![raw])
+    }
+}
+
+pub fn load_certificates(path: &Path) -> Result<Vec<Ed25519Cert>> {
+    load_der_blocks(path)?
+        .iter()
+        .map(|der| Ed25519Cert::from_der(der))
+        .collect()
+}
+
+pub fn verify_chain<S: SignatureScheme>(scheme: &S, chain: &[Ed25519Cert]) -> Result<()> {
+    if chain.is_empty() {
+        return Err(CryptoError::EmptyBundle);
+    }
+
+    for (i, cert) in chain.iter().enumerate() {
+        if i + 1 < chain.len() {
+            let issuer = &chain[i + 1];
+            if !issuer.is_ca {
+                return Err(CryptoError::ChainVerificationFailed {
+                    index: i,
+                    subject: cert.subject.clone(),
+                    reason: format!("issuer '{}' is not a CA", issuer.subject),
+                });
+            }
+            if !cert.verify_with_issuer(scheme, &issuer.public_key) {
+                return Err(CryptoError::ChainVerificationFailed {
+                    index: i,
+                    subject: cert.subject.clone(),
+                    reason: "invalid Ed25519 signature".into(),
+                });
+            }
+        } else if cert.is_self_signed && !cert.verify_with_issuer(scheme, &cert.public_key) {
+            return Err(CryptoError::ChainVerificationFailed {
+                index: i,
+                subject: cert.subject.clone(),
+                reason: "invalid self-signed root signature".into(),
+            });
+        }
+    }
+
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RiskTier {
+    CriticalWeakOrBroken,
+    HighRisk256BitEcc,
+    InterimSafeEcc,
+    PostQuantumSafe,
+    Other,
+}
+
+#[derive(Debug)]
+pub struct AuditReport {
+    pub subject: String,
+    pub issuer: String,
+    pub is_ca: bool,
+    pub sig_oid: String,
+    pub sig_alg_name: &'static str,
+    pub pk_oid: String,
+    pub pk_bits: usize,
+    pub tier: RiskTier,
+    pub classical_rho_bits: Option<u32>,
+    pub sub_sqrt_bits: Option<u32>,
+    pub shor_vulnerable: bool,
+    pub recommendation: &'static str,
+    pub note: &'static str,
+}
+
+struct OidProfile {
+    name: &'static str,
+    tier: RiskTier,
+    classical_rho_bits: Option<u32>,
+    sub_sqrt_bits: Option<u32>,
+    shor_vulnerable: bool,
+    recommendation: &'static str,
+    note: &'static str,
+}
+
+fn classify_oid(oid: &str, rsa_bits: Option<usize>) -> OidProfile {
+    match oid {
+        "1.3.101.112" => OidProfile {
+            name: "Ed25519",
+            tier: RiskTier::HighRisk256BitEcc,
+            classical_rho_bits: Some(126),
+            sub_sqrt_bits: Some(84),
+            shor_vulnerable: true,
+            recommendation: "Migrate to FIPS 204 ML-DSA (or P-384/Ed448 interim)",
+            note: "Ed25519 (~2^252): ~2^126 Pollard-rho; ~2^84 under O(n^{1/3}); broken by Shor",
+        },
+        "1.2.840.10045.4.3.2" => OidProfile {
+            name: "ECDSA-SHA256",
+            tier: RiskTier::HighRisk256BitEcc,
+            classical_rho_bits: Some(128),
+            sub_sqrt_bits: Some(85),
+            shor_vulnerable: true,
+            recommendation: "Migrate to FIPS 204 ML-DSA (or P-384 interim)",
+            note: "ECDSA P-256 (~2^256): ~2^128 Pollard-rho; ~2^85 under O(n^{1/3}); broken by Shor",
+        },
+        "1.2.840.10045.4.3.3" => OidProfile {
+            name: "ECDSA-SHA384",
+            tier: RiskTier::InterimSafeEcc,
+            classical_rho_bits: Some(192),
+            sub_sqrt_bits: Some(128),
+            shor_vulnerable: true,
+            recommendation: "Acceptable interim classical margin; plan migration to ML-DSA",
+            note: "ECDSA P-384 (~2^384): >= 128-bit classical margin even under O(n^{1/3}); broken by Shor",
+        },
+        "1.2.840.10045.4.3.4" => OidProfile {
+            name: "ECDSA-SHA512",
+            tier: RiskTier::InterimSafeEcc,
+            classical_rho_bits: Some(260),
+            sub_sqrt_bits: Some(173),
+            shor_vulnerable: true,
+            recommendation: "Acceptable interim classical margin; plan migration to ML-DSA",
+            note: "ECDSA P-521 (~2^521): >= 128-bit classical margin even under O(n^{1/3}); broken by Shor",
+        },
+        "1.3.101.113" => OidProfile {
+            name: "Ed448",
+            tier: RiskTier::InterimSafeEcc,
+            classical_rho_bits: Some(223),
+            sub_sqrt_bits: Some(149),
+            shor_vulnerable: true,
+            recommendation: "Acceptable interim classical margin; plan migration to ML-DSA",
+            note: "Ed448 (~2^446): >= 128-bit classical margin even under O(n^{1/3}); broken by Shor",
+        },
+        "1.2.840.113549.1.1.5" | "1.2.840.113549.1.1.4" | "1.2.840.10045.4.3.1" => OidProfile {
+            name: "Legacy-SHA1/MD5",
+            tier: RiskTier::CriticalWeakOrBroken,
+            classical_rho_bits: Some(63),
+            sub_sqrt_bits: None,
+            shor_vulnerable: true,
+            recommendation: "Revoke/replace immediately; SHA-1/MD5 signatures are collision-broken",
+            note: "Deprecated hash (MD5/SHA-1) vulnerable to practical collision attacks",
+        },
+        "1.2.840.113549.1.1.11"
+        | "1.2.840.113549.1.1.12"
+        | "1.2.840.113549.1.1.13"
+        | "1.2.840.113549.1.1.10" => {
+            let bits = rsa_bits.unwrap_or(2048);
+            if bits < 2048 {
+                OidProfile {
+                    name: "RSA-Weak",
+                    tier: RiskTier::CriticalWeakOrBroken,
+                    classical_rho_bits: Some(80),
+                    sub_sqrt_bits: None,
+                    shor_vulnerable: true,
+                    recommendation: "Revoke/replace immediately; RSA < 2048 bits is factorable",
+                    note: "RSA modulus < 2048 bits fails minimum classical security requirements",
+                }
+            } else if bits < 3072 {
+                OidProfile {
+                    name: "RSA-2048",
+                    tier: RiskTier::HighRisk256BitEcc,
+                    classical_rho_bits: Some(112),
+                    sub_sqrt_bits: None,
+                    shor_vulnerable: true,
+                    recommendation: "Migrate to FIPS 204 ML-DSA (or RSA >= 3072 interim)",
+                    note: "RSA-2048 provides ~112-bit NFS classical security; broken by Shor",
+                }
+            } else {
+                OidProfile {
+                    name: "RSA-3072+",
+                    tier: RiskTier::InterimSafeEcc,
+                    classical_rho_bits: Some(128),
+                    sub_sqrt_bits: None,
+                    shor_vulnerable: true,
+                    recommendation: "Acceptable interim classical margin; plan migration to ML-DSA",
+                    note: "RSA >= 3072 provides >= 128-bit NFS classical security; broken by Shor",
+                }
+            }
+        }
+        "2.16.840.1.101.3.4.3.17" | "2.16.840.1.101.3.4.3.18" | "2.16.840.1.101.3.4.3.19" => {
+            OidProfile {
+                name: "FIPS-204-ML-DSA",
+                tier: RiskTier::PostQuantumSafe,
+                classical_rho_bits: Some(128),
+                sub_sqrt_bits: Some(128),
+                shor_vulnerable: false,
+                recommendation: "No cryptographic migration required",
+                note: "FIPS 204 ML-DSA: lattice-based, immune to ECDLP and quantum Shor attacks",
+            }
+        }
+        _ => OidProfile {
+            name: "Unknown",
+            tier: RiskTier::Other,
+            classical_rho_bits: None,
+            sub_sqrt_bits: None,
+            shor_vulnerable: false,
+            recommendation: "Review OID and key parameters manually",
+            note: "Non-ECC or unrecognized OID; review manually",
+        },
+    }
+}
+
+pub fn audit_der(der: &[u8]) -> Result<AuditReport> {
+    let (_, x509) =
+        parse_x509_certificate(der).map_err(|e| CryptoError::X509Parse(e.to_string()))?;
+
+    let sig_oid = x509.signature_algorithm.algorithm.to_id_string();
+    let spki = x509.public_key();
+    let pk_oid = spki.algorithm.algorithm.to_id_string();
+
+    let rsa_bits = match spki.parsed() {
+        Ok(x509_parser::public_key::PublicKey::RSA(rsa)) => Some(rsa.key_size()),
+        _ => None,
+    };
+    let pk_bits = rsa_bits.unwrap_or_else(|| spki.subject_public_key.data.len() * 8);
+
+    let profile = classify_oid(&sig_oid, rsa_bits);
+
+    Ok(AuditReport {
+        subject: x509.subject().to_string(),
+        issuer: x509.issuer().to_string(),
+        is_ca: x509.is_ca(),
+        sig_oid,
+        sig_alg_name: profile.name,
+        pk_oid,
+        pk_bits,
+        tier: profile.tier,
+        classical_rho_bits: profile.classical_rho_bits,
+        sub_sqrt_bits: profile.sub_sqrt_bits,
+        shor_vulnerable: profile.shor_vulnerable,
+        recommendation: profile.recommendation,
+        note: profile.note,
+    })
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::ed25519::Ed25519Scheme;
+    use crate::math::Scalar;
+
+    fn der_tlv(tag: u8, val: &[u8]) -> Vec<u8> {
+        let mut out = vec![tag];
+        let len = val.len();
+        if len < 128 {
+            out.push(len as u8);
+        } else if len < 256 {
+            out.push(0x81);
+            out.push(len as u8);
+        } else {
+            out.push(0x82);
+            out.push((len >> 8) as u8);
+            out.push((len & 0xff) as u8);
+        }
+        out.extend_from_slice(val);
+        out
+    }
+
+    fn der_oid(oid_bytes: &[u8]) -> Vec<u8> {
+        der_tlv(0x30, &der_tlv(0x06, oid_bytes))
+    }
+
+    fn der_name(cn: &str) -> Vec<u8> {
+        let atv = der_tlv(
+            0x30,
+            &[der_tlv(0x06, &[0x55, 0x04, 0x03]), der_tlv(0x0c, cn.as_bytes())].concat(),
+        );
+        der_tlv(0x30, &der_tlv(0x31, &atv))
+    }
+
+    fn der_bit_string(bytes: &[u8]) -> Vec<u8> {
+        let mut v = Vec::with_capacity(bytes.len() + 1);
+        v.push(0x00);
+        v.extend_from_slice(bytes);
+        der_tlv(0x03, &v)
+    }
+
+    pub(crate) fn build_test_cert_der(
+        subject_cn: &str,
+        issuer_cn: &str,
+        is_ca: bool,
+        sig_oid_bytes: &[u8],
+        pk_oid_bytes: &[u8],
+        pub_key_bytes: &[u8],
+        signer_secret: Option<&Scalar>,
+    ) -> Vec<u8> {
+        let version = der_tlv(0xa0, &der_tlv(0x02, &[0x02])); // v3
+        let serial = der_tlv(0x02, &[0x01]);
+        let sig_alg = der_oid(sig_oid_bytes);
+        let issuer = der_name(issuer_cn);
+        let validity = der_tlv(
+            0x30,
+            &[
+                der_tlv(0x17, b"260101000000Z"),
+                der_tlv(0x17, b"360101000000Z"),
+            ]
+            .concat(),
+        );
+        let subject = der_name(subject_cn);
+        let spki = der_tlv(
+            0x30,
+            &[der_oid(pk_oid_bytes), der_bit_string(pub_key_bytes)].concat(),
+        );
+
+        let mut tbs_parts = vec![version, serial, sig_alg.clone(), issuer, validity, subject, spki];
+        if is_ca {
+            let bc_val = der_tlv(0x30, &der_tlv(0x01, &[0xff]));
+            let bc_ext = der_tlv(
+                0x30,
+                &[
+                    der_tlv(0x06, &[0x55, 0x1d, 0x13]),
+                    der_tlv(0x01, &[0xff]),
+                    der_tlv(0x04, &bc_val),
+                ]
+                .concat(),
+            );
+            let exts = der_tlv(0xa3, &der_tlv(0x30, &bc_ext));
+            tbs_parts.push(exts);
+        }
+
+        let tbs_der = der_tlv(0x30, &tbs_parts.concat());
+        let sig_bytes = match signer_secret {
+            Some(sec) => Ed25519Scheme::default()
+                .sign(sec, b"test-cert", &tbs_der)
+                .to_bytes()
+                .to_vec(),
+            None => vec![0u8; 64],
+        };
+
+        der_tlv(
+            0x30,
+            &[tbs_der, sig_alg, der_bit_string(&sig_bytes)].concat(),
+        )
+    }
+
+    const OID_ED25519_BYTES: &[u8] = &[0x2b, 0x65, 0x70]; // 1.3.101.112
+    const OID_P256_SHA256_BYTES: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02];
+
+    #[test]
+    fn test_classify_oid_tiers() {
+        let ed = classify_oid("1.3.101.112", None);
+        assert_eq!(ed.tier, RiskTier::HighRisk256BitEcc);
+        assert_eq!(ed.classical_rho_bits, Some(126));
+        assert_eq!(ed.sub_sqrt_bits, Some(84));
+        assert!(ed.shor_vulnerable);
+
+        let p256 = classify_oid("1.2.840.10045.4.3.2", None);
+        assert_eq!(p256.tier, RiskTier::HighRisk256BitEcc);
+
+        let p384 = classify_oid("1.2.840.10045.4.3.3", None);
+        assert_eq!(p384.tier, RiskTier::InterimSafeEcc);
+        assert_eq!(p384.sub_sqrt_bits, Some(128));
+
+        let p521 = classify_oid("1.2.840.10045.4.3.4", None);
+        assert_eq!(p521.tier, RiskTier::InterimSafeEcc);
+
+        let ed448 = classify_oid("1.3.101.113", None);
+        assert_eq!(ed448.tier, RiskTier::InterimSafeEcc);
+
+        let mldsa = classify_oid("2.16.840.1.101.3.4.3.17", None);
+        assert_eq!(mldsa.tier, RiskTier::PostQuantumSafe);
+        assert!(!mldsa.shor_vulnerable);
+
+        let sha1 = classify_oid("1.2.840.113549.1.1.5", None);
+        assert_eq!(sha1.tier, RiskTier::CriticalWeakOrBroken);
+
+        let rsa_weak = classify_oid("1.2.840.113549.1.1.11", Some(1024));
+        assert_eq!(rsa_weak.tier, RiskTier::CriticalWeakOrBroken);
+        let rsa_2048 = classify_oid("1.2.840.113549.1.1.11", Some(2048));
+        assert_eq!(rsa_2048.tier, RiskTier::HighRisk256BitEcc);
+        let rsa_4096 = classify_oid("1.2.840.113549.1.1.11", Some(4096));
+        assert_eq!(rsa_4096.tier, RiskTier::InterimSafeEcc);
+
+        let other = classify_oid("1.2.3.4.5", None);
+        assert_eq!(other.tier, RiskTier::Other);
+    }
+
+    #[test]
+    fn test_cert_parsing_chain_and_audit() {
+        let scheme = Ed25519Scheme::default();
+        let root_sec = Scalar::from_bytes_le_mod_order(&[1u8; 32]);
+        let root_pub = scheme.public_key(&root_sec).encode();
+        let leaf_sec = Scalar::from_bytes_le_mod_order(&[2u8; 32]);
+        let leaf_pub = scheme.public_key(&leaf_sec).encode();
+
+        let root_der = build_test_cert_der(
+            "RootCA",
+            "RootCA",
+            true,
+            OID_ED25519_BYTES,
+            OID_ED25519_BYTES,
+            &root_pub,
+            Some(&root_sec),
+        );
+        let leaf_der = build_test_cert_der(
+            "Leaf",
+            "RootCA",
+            false,
+            OID_ED25519_BYTES,
+            OID_ED25519_BYTES,
+            &leaf_pub,
+            Some(&root_sec),
+        );
+
+        let root = Ed25519Cert::from_der(&root_der).unwrap();
+        let leaf = Ed25519Cert::from_der(&leaf_der).unwrap();
+        assert!(root.is_ca && root.is_self_signed);
+        assert!(!leaf.is_ca && !leaf.is_self_signed);
+        assert!(verify_chain(&scheme, &[leaf, root]).is_ok());
+
+        // Audit DER
+        let report = audit_der(&root_der).unwrap();
+        assert_eq!(report.tier, RiskTier::HighRisk256BitEcc);
+        assert_eq!(report.sig_alg_name, "Ed25519");
+        assert_eq!(report.pk_bits, 256);
+
+        // Chain error cases
+        assert!(matches!(verify_chain(&scheme, &[]), Err(CryptoError::EmptyBundle)));
+
+        let non_ca_issuer = Ed25519Cert::from_der(&leaf_der).unwrap();
+        let leaf2 = Ed25519Cert::from_der(&leaf_der).unwrap();
+        assert!(matches!(
+            verify_chain(&scheme, &[leaf2, non_ca_issuer]),
+            Err(CryptoError::ChainVerificationFailed { .. })
+        ));
+
+        let bad_leaf_der = build_test_cert_der(
+            "Leaf",
+            "RootCA",
+            false,
+            OID_ED25519_BYTES,
+            OID_ED25519_BYTES,
+            &leaf_pub,
+            Some(&leaf_sec), // wrong signer
+        );
+        let bad_leaf = Ed25519Cert::from_der(&bad_leaf_der).unwrap();
+        let root2 = Ed25519Cert::from_der(&root_der).unwrap();
+        assert!(matches!(
+            verify_chain(&scheme, &[bad_leaf, root2]),
+            Err(CryptoError::ChainVerificationFailed { .. })
+        ));
+
+        let bad_root_der = build_test_cert_der(
+            "RootCA",
+            "RootCA",
+            true,
+            OID_ED25519_BYTES,
+            OID_ED25519_BYTES,
+            &root_pub,
+            Some(&leaf_sec), // wrong self-sig
+        );
+        let bad_root = Ed25519Cert::from_der(&bad_root_der).unwrap();
+        assert!(matches!(
+            verify_chain(&scheme, &[bad_root]),
+            Err(CryptoError::ChainVerificationFailed { .. })
+        ));
+
+        // Unsupported OIDs and invalid lengths
+        let bad_sig_oid = build_test_cert_der(
+            "X",
+            "X",
+            false,
+            OID_P256_SHA256_BYTES,
+            OID_ED25519_BYTES,
+            &leaf_pub,
+            None,
+        );
+        assert!(matches!(
+            Ed25519Cert::from_der(&bad_sig_oid),
+            Err(CryptoError::UnsupportedOid { .. })
+        ));
+
+        let bad_pk_oid = build_test_cert_der(
+            "X",
+            "X",
+            false,
+            OID_ED25519_BYTES,
+            OID_P256_SHA256_BYTES,
+            &leaf_pub,
+            None,
+        );
+        assert!(matches!(
+            Ed25519Cert::from_der(&bad_pk_oid),
+            Err(CryptoError::UnsupportedOid { .. })
+        ));
+
+        let bad_pk_len = build_test_cert_der(
+            "X",
+            "X",
+            false,
+            OID_ED25519_BYTES,
+            OID_ED25519_BYTES,
+            &[0u8; 16],
+            None,
+        );
+        assert!(matches!(
+            Ed25519Cert::from_der(&bad_pk_len),
+            Err(CryptoError::InvalidLength { expected: 32, actual: 16 })
+        ));
+
+        assert!(matches!(
+            Ed25519Cert::from_der(&[0xff, 0x00]),
+            Err(CryptoError::X509Parse(_))
+        ));
+    }
+
+    #[test]
+    fn test_pem_and_der_file_loading() {
+        let scheme = Ed25519Scheme::default();
+        let sec = Scalar::from_bytes_le_mod_order(&[5u8; 32]);
+        let pub_k = scheme.public_key(&sec).encode();
+        let der = build_test_cert_der(
+            "FileTest",
+            "FileTest",
+            true,
+            OID_ED25519_BYTES,
+            OID_ED25519_BYTES,
+            &pub_k,
+            Some(&sec),
+        );
+
+        let dir = std::env::temp_dir();
+        let der_path = dir.join("ed25519_cert_tool_test.der");
+        let pem_path = dir.join("ed25519_cert_tool_test.pem");
+        let empty_pem_path = dir.join("ed25519_cert_tool_empty.pem");
+
+        fs::write(&der_path, &der).unwrap();
+        let pem_str = pem::encode(&pem::Pem::new("CERTIFICATE", der.clone()));
+        fs::write(&pem_path, pem_str.as_bytes()).unwrap();
+        let empty_pem = pem::encode(&pem::Pem::new("PRIVATE KEY", vec![1, 2, 3]));
+        fs::write(&empty_pem_path, empty_pem.as_bytes()).unwrap();
+
+        assert_eq!(load_certificates(&der_path).unwrap().len(), 1);
+        assert_eq!(load_certificates(&pem_path).unwrap().len(), 1);
+        assert!(matches!(
+            load_der_blocks(&empty_pem_path),
+            Err(CryptoError::EmptyBundle)
+        ));
+
+        let _ = fs::remove_file(&der_path);
+        let _ = fs::remove_file(&pem_path);
+        let _ = fs::remove_file(&empty_pem_path);
+    }
+}

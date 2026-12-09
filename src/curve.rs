@@ -1,0 +1,272 @@
+use crate::error::{CryptoError, Result};
+use crate::math::{FieldElement, Scalar};
+use num_bigint::BigUint;
+use std::sync::OnceLock;
+
+/// Curve constant d = -121665 / 121666 mod p.
+pub fn curve_d() -> FieldElement {
+    static D: OnceLock<FieldElement> = OnceLock::new();
+    *D.get_or_init(|| {
+        FieldElement::from_u64(121665)
+            .neg()
+            .mul(FieldElement::from_u64(121666).inv())
+    })
+}
+
+#[inline]
+fn curve_2d() -> FieldElement {
+    static D2: OnceLock<FieldElement> = OnceLock::new();
+    *D2.get_or_init(|| {
+        let d = curve_d();
+        d.add(d)
+    })
+}
+
+fn sqrt_neg1() -> FieldElement {
+    static S: OnceLock<FieldElement> = OnceLock::new();
+    *S.get_or_init(|| {
+        let t = FieldElement::from_u64(2).pow22523();
+        t.square().mul(FieldElement::from_u64(2))
+    })
+}
+
+/// Extended Twisted Edwards point (X : Y : Z : T) where x = X/Z, y = Y/Z, xy = T/Z.
+#[derive(Clone, Copy, Debug)]
+pub struct ExtendedPoint {
+    pub x: FieldElement,
+    pub y: FieldElement,
+    pub z: FieldElement,
+    pub t: FieldElement,
+}
+
+impl PartialEq for ExtendedPoint {
+    /// Zero-inversion projective equality: X1*Z2 == X2*Z1 and Y1*Z2 == Y2*Z1.
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.x.mul(other.z) == other.x.mul(self.z) && self.y.mul(other.z) == other.y.mul(self.z)
+    }
+}
+impl Eq for ExtendedPoint {}
+
+impl ExtendedPoint {
+    pub const IDENTITY: Self = Self {
+        x: FieldElement::ZERO,
+        y: FieldElement::ONE,
+        z: FieldElement::ONE,
+        t: FieldElement::ZERO,
+    };
+
+    pub fn base_point() -> Self {
+        let mut y_bytes = FieldElement::from_u64(4)
+            .mul(FieldElement::from_u64(5).inv())
+            .to_bytes();
+        y_bytes[31] &= 0x7F;
+        Self::decode(&y_bytes).expect("valid RFC 8032 base point")
+    }
+
+    #[inline]
+    pub fn is_identity(&self) -> bool {
+        self.x == FieldElement::ZERO && self.y == self.z
+    }
+
+    /// Verifies projective curve equation: (-X^2 + Y^2)*Z^2 == Z^4 + d*X^2*Y^2.
+    pub fn is_on_curve(&self) -> bool {
+        let x2 = self.x.square();
+        let y2 = self.y.square();
+        let z2 = self.z.square();
+        let z4 = z2.square();
+        let lhs = y2.sub(x2).mul(z2);
+        let rhs = z4.add(curve_d().mul(x2).mul(y2));
+        lhs == rhs
+    }
+
+    #[inline]
+    pub fn neg(&self) -> Self {
+        Self {
+            x: self.x.neg(),
+            y: self.y,
+            z: self.z,
+            t: self.t.neg(),
+        }
+    }
+
+    /// Complete unified addition (Hisil et al. 2008, a = -1): 0 inversions.
+    #[inline]
+    pub fn add(&self, rhs: &Self) -> Self {
+        let a = self.y.sub(self.x).mul(rhs.y.sub(rhs.x));
+        let b = self.y.add(self.x).mul(rhs.y.add(rhs.x));
+        let c = self.t.mul(curve_2d()).mul(rhs.t);
+        let d = self.z.mul(rhs.z);
+        let d = d.add(d);
+
+        let e = b.sub(a);
+        let f = d.sub(c);
+        let g = d.add(c);
+        let h = b.add(a);
+
+        Self {
+            x: e.mul(f),
+            y: g.mul(h),
+            z: f.mul(g),
+            t: e.mul(h),
+        }
+    }
+
+    /// Dedicated doubling in extended coordinates (a = -1): 4S + 4M, 0 inversions.
+    #[inline]
+    pub fn double(&self) -> Self {
+        let a = self.x.square();
+        let b = self.y.square();
+        let c = self.z.square();
+        let c = c.add(c);
+        let h = a.add(b);
+        let e = h.sub(self.x.add(self.y).square());
+        let g = a.sub(b);
+        let f = c.add(g);
+
+        Self {
+            x: e.mul(f),
+            y: g.mul(h),
+            z: f.mul(g),
+            t: e.mul(h),
+        }
+    }
+
+    #[inline]
+    fn scalar_mul_bits(&self, bits: u64, bit_at: impl Fn(u64) -> bool) -> Self {
+        let mut acc = Self::IDENTITY;
+        for i in (0..bits).rev() {
+            acc = acc.double();
+            if bit_at(i) {
+                acc = acc.add(self);
+            }
+        }
+        acc
+    }
+
+    pub fn scalar_mul(&self, k: &Scalar) -> Self {
+        self.scalar_mul_bits(k.bits(), |i| k.bit(i))
+    }
+
+    /// Unreduced BigUint scalar multiplication (used for proving [l]B == O).
+    pub fn scalar_mul_biguint(&self, k: &BigUint) -> Self {
+        self.scalar_mul_bits(k.bits(), |i| k.bit(i))
+    }
+
+    /// Shamir's trick: computes [a]P + [b]Q with a single doubling loop.
+    pub fn double_scalar_mul(a: &Scalar, p: &Self, b: &Scalar, q: &Self) -> Self {
+        let pq = p.add(q);
+        let max_bits = a.bits().max(b.bits());
+        let mut acc = Self::IDENTITY;
+
+        for i in (0..max_bits).rev() {
+            acc = acc.double();
+            match (a.bit(i), b.bit(i)) {
+                (true, true) => acc = acc.add(&pq),
+                (true, false) => acc = acc.add(p),
+                (false, true) => acc = acc.add(q),
+                (false, false) => {}
+            }
+        }
+        acc
+    }
+
+    /// RFC 8032 compressed 32-byte encoding (single inversion).
+    pub fn encode(&self) -> [u8; 32] {
+        let z_inv = self.z.inv();
+        let x = self.x.mul(z_inv);
+        let y = self.y.mul(z_inv);
+
+        let mut out = y.to_bytes();
+        if x.is_odd() {
+            out[31] |= 0x80;
+        }
+        out
+    }
+
+    /// RFC 8032 Section 5.1.3 point decompression using pow22523.
+    pub fn decode(bytes: &[u8; 32]) -> Result<Self> {
+        let x_sign_odd = (bytes[31] & 0x80) != 0;
+        let y = FieldElement::from_bytes(bytes);
+
+        let y2 = y.square();
+        let u = y2.sub(FieldElement::ONE);
+        let v = curve_d().mul(y2).add(FieldElement::ONE);
+
+        let v3 = v.square().mul(v);
+        let v7 = v3.square().mul(v);
+        let uv7 = u.mul(v7);
+        let mut x = u.mul(v3).mul(uv7.pow22523());
+
+        let vx2 = v.mul(x.square());
+        if vx2 != u {
+            if vx2 == u.neg() {
+                x = x.mul(sqrt_neg1());
+            } else {
+                return Err(CryptoError::InvalidPointEncoding);
+            }
+        }
+
+        if x.is_odd() != x_sign_odd {
+            x = x.neg();
+        }
+
+        Ok(Self {
+            x,
+            y,
+            z: FieldElement::ONE,
+            t: x.mul(y),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_point_group_laws_and_compression() {
+        let base = ExtendedPoint::base_point();
+        assert!(ExtendedPoint::IDENTITY.is_identity());
+        assert!(ExtendedPoint::IDENTITY.is_on_curve());
+        assert!(base.add(&base.neg()).is_identity());
+        assert_eq!(base.add(&base), base.double());
+
+        let s1 = Scalar::from_bytes_le_mod_order(&[7u8; 32]);
+        let s2 = Scalar::from_bytes_le_mod_order(&[13u8; 32]);
+        let p = base.scalar_mul(&s1);
+        let q = base.scalar_mul(&s2);
+        assert!(p.is_on_curve());
+        assert_eq!(
+            ExtendedPoint::double_scalar_mul(&s1, &p, &s2, &q),
+            p.scalar_mul(&s1).add(&q.scalar_mul(&s2))
+        );
+
+        // Exercise both x-parity branches (pos and neg)
+        let neg_base = base.neg();
+        assert_eq!(ExtendedPoint::decode(&neg_base.encode()).unwrap(), neg_base);
+
+        // Exercise sqrt_neg1 branch (vx^2 == -u) and invalid encoding branch
+        let mut found_neg_u = false;
+        let mut found_invalid = false;
+        for byte in 2u8..=40 {
+            let mut candidate = [0u8; 32];
+            candidate[0] = byte;
+            match ExtendedPoint::decode(&candidate) {
+                Ok(pt) => {
+                    assert!(pt.is_on_curve());
+                    found_neg_u = true;
+                }
+                Err(CryptoError::InvalidPointEncoding) => {
+                    found_invalid = true;
+                }
+                Err(_) => unreachable!(),
+            }
+            if found_neg_u && found_invalid {
+                break;
+            }
+        }
+        assert!(found_invalid);
+        assert!(found_neg_u);
+    }
+}

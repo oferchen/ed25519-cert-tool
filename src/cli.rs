@@ -1,0 +1,57 @@
+use clap::{Parser, Subcommand};
+use std::path::PathBuf;
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "ed25519-cert-tool",
+    version,
+    about = "First-principles Ed25519 X.509 certificate verifier, math prover, and risk auditor"
+)]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Commands,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum Commands {
+    /// Run mathematical invariants: B on curve, [l]B == O, RFC 8032 compression round-trip
+    ProveMath,
+
+    /// Sign a raw payload with a 32-byte secret scalar (hex)
+    Sign {
+        #[arg(long)]
+        secret_hex: String,
+        #[arg(long)]
+        message: String,
+    },
+
+    /// Verify a raw Ed25519 signature (64-byte hex) against a 32-byte public key (hex)
+    Verify {
+        #[arg(long)]
+        pubkey_hex: String,
+        #[arg(long)]
+        sig_hex: String,
+        #[arg(long)]
+        message: String,
+    },
+
+    /// Verify a single Ed25519 X.509 certificate (PEM or DER). Omit --issuer for self-signed.
+    VerifyCert {
+        #[arg(long)]
+        cert: PathBuf,
+        #[arg(long)]
+        issuer: Option<PathBuf>,
+    },
+
+    /// Verify an entire Ed25519 X.509 certificate chain bundle (PEM: leaf -> intermediate -> root)
+    VerifyChain {
+        #[arg(long)]
+        bundle: PathBuf,
+    },
+
+    /// Audit any X.509 certificate (PEM/DER) against Dec 2026 O(n^{1/3}) and PQC risk tiers
+    Audit {
+        #[arg(long)]
+        cert: PathBuf,
+    },
+}

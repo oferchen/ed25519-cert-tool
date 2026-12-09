@@ -1,0 +1,303 @@
+mod cert;
+mod cli;
+mod curve;
+mod ed25519;
+mod error;
+mod math;
+
+use clap::Parser;
+use cli::{Cli, Commands};
+use curve::ExtendedPoint;
+use ed25519::{Ed25519Scheme, Signature, SignatureScheme};
+use error::{CryptoError, Result};
+use math::{subgroup_order, Scalar};
+
+fn decode_fixed<const N: usize>(hex_str: &str) -> Result<[u8; N]> {
+    let bytes = hex::decode(hex_str)?;
+    let len = bytes.len();
+    bytes.try_into().map_err(|_| CryptoError::InvalidLength {
+        expected: N,
+        actual: len,
+    })
+}
+
+fn run(cli: Cli) -> Result<()> {
+    let scheme = Ed25519Scheme::default();
+
+    match cli.command {
+        Commands::ProveMath => {
+            let base = ExtendedPoint::base_point();
+            assert!(base.is_on_curve(), "Base point B must lie on curve");
+            assert!(
+                base.scalar_mul_biguint(subgroup_order()).is_identity(),
+                "[l]B must equal identity O"
+            );
+            let roundtrip = ExtendedPoint::decode(&base.encode())?;
+            assert_eq!(base, roundtrip, "Encode/decode round-trip must match");
+            println!("PASS: B in E(F_p), [l]B == O, and RFC 8032 compression verified.");
+        }
+
+        Commands::Sign {
+            secret_hex,
+            message,
+        } => {
+            let secret_bytes = decode_fixed::<32>(&secret_hex)?;
+            let secret = Scalar::from_bytes_le_mod_order(&secret_bytes);
+            let pub_key = scheme.public_key(&secret);
+            let sig = scheme.sign(&secret, b"deterministic-prefix", message.as_bytes());
+
+            println!("pubkey_hex: {}", hex::encode(pub_key.encode()));
+            println!("sig_hex:    {}", hex::encode(sig.to_bytes()));
+        }
+
+        Commands::Verify {
+            pubkey_hex,
+            sig_hex,
+            message,
+        } => {
+            let pub_bytes = decode_fixed::<32>(&pubkey_hex)?;
+            let sig_bytes = decode_fixed::<64>(&sig_hex)?;
+
+            let pub_key = ExtendedPoint::decode(&pub_bytes)?;
+            let sig = Signature::from_bytes(&sig_bytes)?;
+
+            let valid = scheme.verify(&pub_key, message.as_bytes(), &sig);
+            println!("signature_valid: {valid}");
+            if !valid {
+                return Err(CryptoError::VerificationFailed);
+            }
+        }
+
+        Commands::VerifyCert { cert, issuer } => {
+            let certs = cert::load_certificates(&cert)?;
+            let target = &certs[0];
+
+            let issuer_key = match issuer {
+                Some(issuer_path) => cert::load_certificates(&issuer_path)?[0].public_key,
+                None => target.public_key,
+            };
+
+            let valid = target.verify_with_issuer(&scheme, &issuer_key);
+            println!("subject:         {}", target.subject);
+            println!("issuer:          {}", target.issuer);
+            println!("is_ca:           {}", target.is_ca);
+            println!("signature_valid: {valid}");
+            if !valid {
+                return Err(CryptoError::VerificationFailed);
+            }
+        }
+
+        Commands::VerifyChain { bundle } => {
+            let chain = cert::load_certificates(&bundle)?;
+            cert::verify_chain(&scheme, &chain)?;
+            println!(
+                "PASS: verified Ed25519 chain ({} certificates).",
+                chain.len()
+            );
+            for (i, c) in chain.iter().enumerate() {
+                println!("  [{i}] {} (CA={})", c.subject, c.is_ca);
+            }
+        }
+
+        Commands::Audit { cert } => {
+            let ders = cert::load_der_blocks(&cert)?;
+            for (i, der) in ders.iter().enumerate() {
+                let report = cert::audit_der(der)?;
+                println!(
+                    "[{i}] {} (CA={})\n    issuer:  {}\n    sig:     {} ({})\n    pubkey:  {} ({} bits)\n    tier:    {:?}\n    margins: O(n^1/2)={} bits | O(n^1/3)={} bits | Shor-vulnerable={}\n    note:    {}\n    action:  {}",
+                    report.subject,
+                    report.is_ca,
+                    report.issuer,
+                    report.sig_alg_name,
+                    report.sig_oid,
+                    report.pk_oid,
+                    report.pk_bits,
+                    report.tier,
+                    report
+                        .classical_rho_bits
+                        .map_or_else(|| "n/a".to_string(), |b| b.to_string()),
+                    report
+                        .sub_sqrt_bits
+                        .map_or_else(|| "n/a".to_string(), |b| b.to_string()),
+                    report.shor_vulnerable,
+                    report.note,
+                    report.recommendation,
+                );
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn main() {
+    let cli = Cli::parse();
+    if let Err(err) = run(cli) {
+        eprintln!("error: {err}");
+        std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_base_point_invariants() {
+        let base = ExtendedPoint::base_point();
+        assert!(base.is_on_curve());
+        assert!(base.scalar_mul_biguint(subgroup_order()).is_identity());
+        let decoded = ExtendedPoint::decode(&base.encode()).unwrap();
+        assert_eq!(base, decoded);
+    }
+
+    #[test]
+    fn test_sign_and_verify_roundtrip() {
+        let scheme = Ed25519Scheme::default();
+        let secret = Scalar::from_bytes_le_mod_order(&[42u8; 32]);
+        let pub_key = scheme.public_key(&secret);
+        let msg = b"DER-encoded X.509 tbsCertificate";
+
+        let sig = scheme.sign(&secret, b"test-prefix", msg);
+        assert!(scheme.verify(&pub_key, msg, &sig));
+        assert!(!scheme.verify(&pub_key, b"tampered", &sig));
+    }
+
+    #[test]
+    fn test_decode_fixed_and_cli_commands() {
+        assert!(matches!(
+            decode_fixed::<32>("zzzz"),
+            Err(CryptoError::InvalidHex(_))
+        ));
+        assert!(matches!(
+            decode_fixed::<32>("0102"),
+            Err(CryptoError::InvalidLength {
+                expected: 32,
+                actual: 2
+            })
+        ));
+
+        // ProveMath
+        run(Cli {
+            command: Commands::ProveMath,
+        })
+        .unwrap();
+
+        // Sign & Verify
+        let sec_bytes = [7u8; 32];
+        let sec_hex = hex::encode(sec_bytes);
+        run(Cli {
+            command: Commands::Sign {
+                secret_hex: sec_hex,
+                message: "hello".to_string(),
+            },
+        })
+        .unwrap();
+
+        let scheme = Ed25519Scheme::default();
+        let sec = Scalar::from_bytes_le_mod_order(&sec_bytes);
+        let pub_hex = hex::encode(scheme.public_key(&sec).encode());
+        let sig_hex = hex::encode(
+            scheme
+                .sign(&sec, b"deterministic-prefix", b"hello")
+                .to_bytes(),
+        );
+
+        run(Cli {
+            command: Commands::Verify {
+                pubkey_hex: pub_hex.clone(),
+                sig_hex: sig_hex.clone(),
+                message: "hello".to_string(),
+            },
+        })
+        .unwrap();
+
+        assert!(matches!(
+            run(Cli {
+                command: Commands::Verify {
+                    pubkey_hex: pub_hex,
+                    sig_hex,
+                    message: "tampered".to_string(),
+                },
+            }),
+            Err(CryptoError::VerificationFailed)
+        ));
+
+        // VerifyCert, VerifyChain, Audit
+        let oid_ed = &[0x2b, 0x65, 0x70];
+        let root_pub = scheme.public_key(&sec).encode();
+        let root_der = cert::tests::build_test_cert_der(
+            "RootCA",
+            "RootCA",
+            true,
+            oid_ed,
+            oid_ed,
+            &root_pub,
+            Some(&sec),
+        );
+        let leaf_sec = Scalar::from_bytes_le_mod_order(&[8u8; 32]);
+        let leaf_pub = scheme.public_key(&leaf_sec).encode();
+        let leaf_der = cert::tests::build_test_cert_der(
+            "Leaf",
+            "RootCA",
+            false,
+            oid_ed,
+            oid_ed,
+            &leaf_pub,
+            Some(&sec),
+        );
+
+        let dir = std::env::temp_dir();
+        let root_path = dir.join("ed25519_cli_root.der");
+        let leaf_path = dir.join("ed25519_cli_leaf.der");
+        let chain_path = dir.join("ed25519_cli_chain.pem");
+        std::fs::write(&root_path, &root_der).unwrap();
+        std::fs::write(&leaf_path, &leaf_der).unwrap();
+        let chain_pem = format!(
+            "{}{}",
+            pem::encode(&pem::Pem::new("CERTIFICATE", leaf_der)),
+            pem::encode(&pem::Pem::new("CERTIFICATE", root_der))
+        );
+        std::fs::write(&chain_path, chain_pem.as_bytes()).unwrap();
+
+        run(Cli {
+            command: Commands::VerifyCert {
+                cert: root_path.clone(),
+                issuer: None,
+            },
+        })
+        .unwrap();
+        run(Cli {
+            command: Commands::VerifyCert {
+                cert: leaf_path.clone(),
+                issuer: Some(root_path.clone()),
+            },
+        })
+        .unwrap();
+        assert!(matches!(
+            run(Cli {
+                command: Commands::VerifyCert {
+                    cert: leaf_path.clone(),
+                    issuer: None,
+                },
+            }),
+            Err(CryptoError::VerificationFailed)
+        ));
+        run(Cli {
+            command: Commands::VerifyChain {
+                bundle: chain_path.clone(),
+            },
+        })
+        .unwrap();
+        run(Cli {
+            command: Commands::Audit {
+                cert: chain_path.clone(),
+            },
+        })
+        .unwrap();
+
+        let _ = std::fs::remove_file(&root_path);
+        let _ = std::fs::remove_file(&leaf_path);
+        let _ = std::fs::remove_file(&chain_path);
+    }
+}

@@ -1,0 +1,21 @@
+[package]
+name = "ed25519-cert-tool"
+version = "0.1.0"
+edition = "2021"
+description = "First-principles Ed25519 X.509 certificate verifier, math prover, and cryptographic risk auditor"
+license = "MIT"
+
+[dependencies]
+clap = { version = "4.5", features = ["derive"] }
+hex = "0.4"
+num-bigint = "0.4"
+num-traits = "0.2"
+pem = "3.0"
+sha2 = "0.10"
+thiserror = "2.0"
+x509-parser = "0.16"
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = 3

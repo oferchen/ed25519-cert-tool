@@ -1,0 +1,121 @@
+# ed25519-cert-tool
+
+First-principles Rust implementation of **Ed25519** (RFC 8032 / RFC 8410) X.509 certificate verification, mathematical invariant proving, and cryptographic risk auditing.
+
+---
+
+## Mathematical Foundations
+
+### 1. Prime Field $\mathbb{F}_{2^{255}-19}$ (`src/math.rs`)
+
+Field arithmetic operates modulo the Crandall prime $p = 2^{255} - 19$.
+
+* **Radix-$2^{51}$ Representation**: Each `FieldElement([u64; 5])` represents an element $x \in \mathbb{F}_p$ in 5 limbs of 51 nominal bits (`MASK51 = (1 << 51) - 1`):
+  $$x = \sum_{i=0}^{4} h_i \cdot 2^{51i}$$
+  Using 51 bits per `u64` leaves 13 bits of headroom for carry-free limb additions.
+* **Crandall Reduction**: Because $2^{255} \equiv 19 \pmod p$, any carry out of bit 255 (limb 4) is multiplied by $19$ and folded back into limb 0 (`reduce_weak`).
+* **Schoolbook Multiplication (`mul`)**: Performs a $5 \times 5$ product in `u128`. Products with index sum $i + j \ge 5$ correspond to powers $2^{51(i+j)} = 2^{255} \cdot 2^{51(i+j-5)} \equiv 19 \cdot 2^{51(i+j-5)} \pmod p$, so terms `b1..b4` are pre-multiplied by $19$ inline.
+* **Underflow-Free Subtraction (`sub`)**: Computes $(a - b) \bmod p$ by adding $2p = 2^{256} - 38$ (`TWO_P_0 = (1 << 52) - 38`, `TWO_P_I = (1 << 52) - 2`) before subtracting, preventing unsigned underflow.
+* **Constant-Time Canonical Encoding (`to_bytes`)**: Computes $q = \lfloor (h + 19) / 2^{255} \rfloor \in \{0, 1\}$ via carry propagation. If $h \ge p$, then $h + 19 \ge 2^{255}$ ($q = 1$), so adding $19q$ and masking each limb to 51 bits subtracts $2^{255} - 19 = p$.
+* **Fermat Inversion (`inv`) & `pow22523`**: Computes $a^{-1} \equiv a^{p-2} = a^{2^{255}-21} \pmod p$ via an addition chain (254 squarings, 11 multiplications), and `pow22523` computes $a^{2^{252}-3} \pmod p$ for square-root recovery.
+
+### 2. Scalar Field $\mathbb{Z}_\ell$ (`src/math.rs`)
+
+Ed25519 has group order $|E(\mathbb{F}_p)| = 8\ell$ (cofactor $h = 8$), where the prime-order subgroup order is:
+$$\ell = 2^{252} + 27742317777372353535851937790883648493$$
+`Scalar(BigUint)` implements modular arithmetic ($\text{add}$, $\text{mul}$, $\text{neg}$) modulo $\ell$ and enforces canonical $0 \le S < \ell$ during signature decoding (`from_bytes_le_strict`).
+
+### 3. Twisted Edwards Curve & Extended Coordinates (`src/curve.rs`)
+
+Ed25519 is the Twisted Edwards curve over $\mathbb{F}_p$ with $a = -1$ and $d = -121665 / 121666 \pmod p$:
+$$-x^2 + y^2 = 1 + d x^2 y^2 \pmod p$$
+
+* **Extended Coordinates $(X : Y : Z : T)$**: `ExtendedPoint` represents affine $(x, y)$ as:
+  $$x = \frac{X}{Z}, \quad y = \frac{Y}{Z}, \quad xy = \frac{T}{Z}$$
+  with identity $\mathcal{O} = (0 : 1 : 1 : 0)$ and projective curve equation $(-X^2 + Y^2)Z^2 = Z^4 + d X^2 Y^2$.
+* **Zero-Inversion Group Laws**:
+  * **Complete Unified Addition (`add`)**: Hisil et al. (2008) formulas for $a = -1$, valid for all point pairs (including doubling and $\mathcal{O}$) with $0$ inversions.
+  * **Dedicated Doubling (`double`)**: $4\text{S} + 4\text{M}$ with $0$ inversions.
+  * **Projective Equality (`PartialEq`)**: Checks $X_1 Z_2 = X_2 Z_1$ and $Y_1 Z_2 = Y_2 Z_1$ without inversion.
+  * **Shamir's Trick (`double_scalar_mul`)**: Computes $[a]P + [b]Q$ in a single doubling loop using precomputed $P + Q$.
+* **RFC 8032 Compression & Decompression (`encode` / `decode`)**:
+  * `encode` uses a single inversion ($Z^{-1}$) to recover $(x, y)$, serializes $y$ in 32 little-endian bytes, and stores `x.is_odd()` in bit 255.
+  * `decode` solves $x^2 = \frac{y^2 - 1}{d y^2 + 1} = \frac{u}{v} \pmod p$. Since $p \equiv 5 \pmod 8$, it computes the candidate root:
+    $$x = u v^3 (u v^7)^{(p-5)/8} = u v^3 (u v^7)^{2^{252}-3} \pmod p$$
+    If $v x^2 = -u$, it multiplies $x$ by $\sqrt{-1} = 2^{(p-1)/4} \pmod p$ (`sqrt_neg1`); if $v x^2 \ne u$, no square root exists and decoding fails. Finally, it negates $x$ if its parity does not match bit 255.
+
+### 4. Ed25519 Signing & Cofactored Verification (`src/ed25519.rs`)
+
+* **Public Key**: $A = [a]B$ for scalar $a \in \mathbb{Z}_\ell$, where $B$ is the RFC 8032 base point ($y = 4/5 \pmod p$, even $x$).
+* **Signing**:
+  1. $r = \text{SHA-512}(\text{nonce\_prefix} \parallel M) \bmod \ell$, $R = [r]B$
+  2. $k = \text{SHA-512}(\text{encode}(R) \parallel \text{encode}(A) \parallel M) \bmod \ell$
+  3. $S = (r + k \cdot a) \bmod \ell$
+* **Zero-Inversion Cofactored Verification**:
+  Computes $k$ and checks:
+  $$[8]\big([S]B + [-k]A - R\big) = \mathcal{O}$$
+  via `double_scalar_mul` followed by three doublings. Multiplying by the cofactor $8$ clears any small-order torsion component in $E(\mathbb{F}_p)[8]$.
+
+---
+
+## Threat Model & Cryptographic Risk Auditing (`audit`)
+
+The `audit` subcommand (`src/cert.rs`) parses X.509 certificates (PEM, PEM bundles, or DER), inspects both the **signature algorithm OID** and the **subject public key** (including RSA modulus size), and classifies certificates into five risk tiers:
+
+| Risk Tier | Algorithms / OIDs | Classical $O(n^{1/2})$ / NFS | Hypothetical $O(n^{1/3})$ | Shor Quantum | Recommended Action |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `CriticalWeakOrBroken` | MD5/SHA-1 (`1.2.840.113549.1.1.4`/`.5`, `1.2.840.10045.4.3.1`), RSA `< 2048` bits | $\le 80$ bits | — | Broken | Revoke and replace immediately |
+| `HighRisk256BitEcc` | Ed25519 (`1.3.101.112`), ECDSA P-256 (`1.2.840.10045.4.3.2`), RSA-2048 | $112\text{--}128$ bits | $84\text{--}85$ bits (ECC) | Broken | Migrate to FIPS 204 ML-DSA (or P-384/Ed448 interim) |
+| `InterimSafeEcc` | ECDSA P-384/P-521 (`1.2.840.10045.4.3.3`/`.4`), Ed448 (`1.3.101.113`), RSA $\ge 3072$ | $\ge 128$ bits | $\ge 128$ bits (ECC) | Broken | Acceptable classical margin; plan ML-DSA migration |
+| `PostQuantumSafe` | FIPS 204 ML-DSA-44/65/87 (`2.16.840.1.101.3.4.3.17`/`.18`/`.19`) | $\ge 128$ bits | $\ge 128$ bits | Immune | No migration required |
+| `Other` | Unrecognized / legacy OIDs | Unknown | Unknown | Review | Inspect OID and key parameters manually |
+
+### Attack Surface Summary
+
+1. **ECDLP Sub-Sqrt Risk ($O(n^{1/3})$)**: 256-bit curves (Ed25519 $\approx 2^{252}$, P-256 $\approx 2^{256}$) drop from $\sim 126\text{--}128$ bits under Pollard's rho ($O(n^{1/2})$) to $\sim 84\text{--}85$ bits if an $O(n^{1/3})$ discrete-log attack applies, whereas P-384/Ed448/P-521 retain $\ge 128$ bits.
+2. **Quantum Attacks (Shor's Algorithm)**: All classical discrete-log and factoring schemes (Ed25519, Ed448, ECDSA, RSA) are broken in polynomial time by a cryptanalytically relevant quantum computer, motivating migration to lattice-based FIPS 204 ML-DSA.
+3. **Implementation & Torsion Considerations**: Cofactored verification ($[8](\dots) = \mathcal{O}$) prevents small-subgroup discrepancies on Curve25519. *(Note: `Ed25519Scheme::sign` is intended for educational/proving use and takes a pre-reduced `Scalar` + explicit `nonce_prefix` rather than RFC 8032 seed clamping.)*
+
+---
+
+## Build, Test, and Usage
+
+```bash
+make all
+```
+
+Or invoke `cargo` directly:
+
+```bash
+cargo build --release
+cargo test --release
+```
+
+### CLI Examples
+
+```bash
+# 1. Verify mathematical invariants: B on curve, [l]B == O, RFC 8032 compression round-trip
+./target/release/ed25519-cert-tool prove-math
+
+# 2. Sign a raw payload
+./target/release/ed25519-cert-tool sign \
+  --secret-hex 0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20 \
+  --message "tbsCertificate DER payload"
+
+# 3. Verify a raw signature
+./target/release/ed25519-cert-tool verify \
+  --pubkey-hex <64-char-hex> \
+  --sig-hex <128-char-hex> \
+  --message "tbsCertificate DER payload"
+
+# 4. Verify a single Ed25519 X.509 certificate (PEM or DER; omit --issuer for self-signed)
+./target/release/ed25519-cert-tool verify-cert --cert ca.pem
+
+# 5. Verify an entire Ed25519 certificate chain bundle (leaf -> intermediate -> root)
+./target/release/ed25519-cert-tool verify-chain --bundle chain.pem
+
+# 6. Audit any X.509 certificate (PEM/DER) against classical, O(n^{1/3}), and PQC risk tiers
+./target/release/ed25519-cert-tool audit --cert ca.pem
+```
+
+> **Note:** Intended for mathematical verification, auditing, and educational use. For production TLS/PKI signing, use constant-time audited libraries such as `ed25519-dalek` and plan migration toward FIPS 204 ML-DSA.
