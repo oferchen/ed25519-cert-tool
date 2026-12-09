@@ -34,7 +34,9 @@ impl Signature {
 pub enum VerificationPolicy {
     /// RFC 8032 strict equation: `[S]B + [-k]A - R == O`.
     Strict,
-    /// Cofactored equation: `[8]([S]B + [-k]A - R) == O`.
+    /// Strict prime-order subgroup check on `A` (`!A.is_identity() && [l]A == O`) plus `[S]B + [-k]A - R == O`.
+    StrictSubgroup,
+    /// RFC 8032 cofactored equation: `[8]([S]B + [-k]A - R) == O`.
     Cofactored,
 }
 
@@ -59,13 +61,24 @@ impl Drop for SigningKey {
 impl SigningKey {
     /// Expands a 32-byte private seed per RFC 8032 Section 5.1.5.
     pub fn from_bytes(seed: &[u8; 32]) -> Self {
-        let digest = Sha512::digest(seed);
+        let mut digest = Sha512::digest(seed);
         let mut scalar_bytes = [0u8; 32];
         scalar_bytes.copy_from_slice(&digest[..32]);
         let scalar = Scalar::from_bytes_clamped(&scalar_bytes);
 
         let mut nonce_prefix = [0u8; 32];
         nonce_prefix.copy_from_slice(&digest[32..64]);
+
+        // Zeroize temporary secret-derived buffers.
+        for b in digest
+            .as_mut_slice()
+            .iter_mut()
+            .chain(scalar_bytes.iter_mut())
+        {
+            // SAFETY: Overwrites stack buffers before function return.
+            unsafe { std::ptr::write_volatile(b, 0) };
+        }
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
 
         let public_key = ExtendedPoint::scalar_mul_base(&scalar);
         Self {
@@ -88,7 +101,12 @@ impl SigningKey {
         let mut r_hasher = Sha512::new();
         r_hasher.update(self.nonce_prefix);
         r_hasher.update(message);
-        let r_scalar = Scalar::from_bytes_le_mod_order(&r_hasher.finalize());
+        let mut r_digest = r_hasher.finalize();
+        let mut r_scalar = Scalar::from_bytes_le_mod_order(&r_digest);
+        for b in r_digest.as_mut_slice() {
+            // SAFETY: Overwrites temporary nonce hash output.
+            unsafe { std::ptr::write_volatile(b, 0) };
+        }
 
         let r_point = ExtendedPoint::scalar_mul_base(&r_scalar);
         let mut k_hasher = Sha512::new();
@@ -98,6 +116,9 @@ impl SigningKey {
         let k = Scalar::from_bytes_le_mod_order(&k_hasher.finalize());
 
         let s = r_scalar.add(&k.mul(&self.scalar));
+        // SAFETY: Overwrites temporary nonce scalar before return.
+        unsafe { std::ptr::write_volatile(&mut r_scalar, Scalar::ZERO) };
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
         Signature { r: r_point, s }
     }
 }
@@ -138,8 +159,11 @@ impl Ed25519Scheme {
 }
 
 impl SignatureScheme for Ed25519Scheme {
-    /// Verifies signature under the configured `VerificationPolicy` (`Strict` or `Cofactored`).
+    /// Verifies signature under the configured `VerificationPolicy`.
     fn verify(&self, public_key: &ExtendedPoint, message: &[u8], sig: &Signature) -> bool {
+        if self.policy == VerificationPolicy::StrictSubgroup && !public_key.is_in_prime_subgroup() {
+            return false;
+        }
         let k = self.challenge(&sig.r, public_key, message);
         let neg_k = k.neg();
 
@@ -147,7 +171,7 @@ impl SignatureScheme for Ed25519Scheme {
             .add(&sig.r.neg());
 
         match self.policy {
-            VerificationPolicy::Strict => diff.is_identity(),
+            VerificationPolicy::Strict | VerificationPolicy::StrictSubgroup => diff.is_identity(),
             VerificationPolicy::Cofactored => diff.double().double().double().is_identity(),
         }
     }
@@ -241,5 +265,22 @@ mod tests {
         let sig3 = sk3.sign(&[0xaf, 0x82]);
         assert_eq!(hex::encode(sig3.to_bytes()), expected_sig3);
         assert!(strict.verify(&sk3.public_key(), &[0xaf, 0x82], &sig3));
+
+        // StrictSubgroup policy: accept prime-subgroup key, reject identity, order-2, and mixed-torsion keys
+        let strict_sub = Ed25519Scheme::with_policy(VerificationPolicy::StrictSubgroup);
+        assert!(strict_sub.verify(&sk3.public_key(), &[0xaf, 0x82], &sig3));
+
+        let mut order2_bytes = [0xffu8; 32];
+        order2_bytes[0] = 0xec; // y = p - 1 = -1, x = 0 -> order 2
+        order2_bytes[31] = 0x7f;
+        let order2 = ExtendedPoint::decode(&order2_bytes).unwrap();
+        assert!(order2.is_small_order());
+        assert!(!order2.is_in_prime_subgroup());
+
+        let mixed_torsion = sk3.public_key().add(&order2);
+        assert!(!mixed_torsion.is_in_prime_subgroup());
+        assert!(!strict_sub.verify(&ExtendedPoint::IDENTITY, b"", &sig1));
+        assert!(!strict_sub.verify(&order2, b"", &sig1));
+        assert!(!strict_sub.verify(&mixed_torsion, &[0xaf, 0x82], &sig3));
     }
 }

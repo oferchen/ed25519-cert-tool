@@ -19,12 +19,18 @@ pub enum Commands {
     /// Run mathematical invariants: B on curve, `[l]B == O`, RFC 8032 compression round-trip
     ProveMath,
 
-    /// Sign a raw payload using a 32-byte RFC 8032 seed read from a file (raw 32 bytes or 64-char hex)
+    /// Sign a payload using a 32-byte RFC 8032 seed read from a file (raw 32 bytes or 64-char hex)
     Sign {
         #[arg(long)]
         seed_file: PathBuf,
-        #[arg(long)]
-        message: String,
+        #[arg(
+            long,
+            conflicts_with = "message_file",
+            required_unless_present = "message_file"
+        )]
+        message: Option<String>,
+        #[arg(long, conflicts_with = "message", required_unless_present = "message")]
+        message_file: Option<PathBuf>,
     },
 
     /// Verify a raw Ed25519 signature (64-byte hex) against a 32-byte public key (hex)
