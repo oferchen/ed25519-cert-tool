@@ -26,8 +26,8 @@ First-principles Rust library and CLI for **Ed25519** (RFC 8032 / RFC 8410) cryp
 ![Ed25519 Algorithmic & SIMD Optimization Pipeline](https://raw.githubusercontent.com/oferchen/ed25519-cert-tool/ci-assets/assets/optimization-architecture.png)
 
 * **CPU-Dispatched SIMD/NEON (`src/simd.rs`)**:
-  * **AArch64 NEON**: Uses `vld1q_u64` / `vaddq_u64` / `vsubq_u64` / `vst1q_u64` with a zero-branch `#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]` fast path.
-  * **x86_64 AVX2 & SSE2**: Runtime detection via `is_x86_feature_detected!("avx2")` for 256-bit `_mm256_add_epi64` / `_mm256_sub_epi64`, falling back to baseline 128-bit SSE2.
+  * **AArch64 NEON**: Uses `vld1q_u64` / `vaddq_u64` / `vsubq_u64` / `vst1q_u64` for 5-limb field add/subtract with a zero-branch `#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]` fast path.
+  * **x86_64 AVX2 & SSE2**: Runtime detection via `is_x86_feature_detected!("avx2")` for 256-bit `_mm256_add_epi64` / `_mm256_sub_epi64` on limb add/subtract, falling back to baseline 128-bit SSE2. *(Field multiplication and squaring use scalar `u128` arithmetic.)*
 * **Symmetric Squaring & Word Packing (`src/math.rs`)**:
   * `FieldElement::square` exploits cross-term symmetry to use **15 `u128` products** instead of 25.
   * `FieldElement::to_bytes` packs the five 51-bit limbs directly into four `u64` little-endian words without bit-by-bit loops.
@@ -58,7 +58,7 @@ Field arithmetic operates modulo the Crandall prime $p = 2^{255} - 19$.
 
 Ed25519 has group order $|E(\mathbb{F}_p)| = 8\ell$ (cofactor $h = 8$), where the prime-order subgroup order is:
 $$\ell = 2^{252} + 27742317777372353535851937790883648493$$
-`Scalar(BigUint)` implements modular arithmetic ($\text{add}$, $\text{mul}$, $\text{neg}$) modulo $\ell$ and enforces canonical $0 \le S < \ell$ during signature decoding (`from_bytes_le_strict`).
+`Scalar` uses a constant-time, stack-allocated `[u64; 4]` representation (`ct_select`, fixed-iteration modular addition, multiplication, and negation modulo $\ell$) and enforces canonical $0 \le S < \ell$ during signature decoding (`from_bytes_le_strict`).
 
 ### 3. Twisted Edwards Curve, Birational Equivalence & Extended Coordinates (`src/curve.rs`)
 
@@ -82,17 +82,10 @@ which fixes the curve parameter $d = -\frac{486662 - 2}{486662 + 2} = -\frac{121
     $$x = u v^3 (u v^7)^{(p-5)/8} = u v^3 (u v^7)^{2^{252}-3} \pmod p$$
     If $v x^2 = -u$, it multiplies $x$ by $\sqrt{-1} = 2^{(p-1)/4} \pmod p$ (`sqrt_neg1`); if $v x^2 \ne u$, no square root exists and decoding fails. Finally, it negates $x$ if its parity does not match bit 255.
 
-### 4. Ed25519 Signing & Cofactored Verification (`src/ed25519.rs`)
+### 4. Ed25519 Signing & Verification (`src/ed25519.rs`)
 
-* **Public Key**: $A = [a]B$ for scalar $a \in \mathbb{Z}_\ell$, where $B$ is the RFC 8032 base point ($y = 4/5 \pmod p$, even $x$).
-* **Signing**:
-  1. $r = \text{SHA-512}(\text{nonce\_prefix} \parallel M) \bmod \ell$, $R = [r]B$
-  2. $k = \text{SHA-512}(\text{encode}(R) \parallel \text{encode}(A) \parallel M) \bmod \ell$
-  3. $S = (r + k \cdot a) \bmod \ell$
-* **Zero-Inversion Cofactored Verification**:
-  Computes $k$ and checks:
-  $$[8]\big([S]B + [-k]A - R\big) = \mathcal{O}$$
-  via `double_scalar_mul` followed by three doublings. Multiplying by the cofactor $8$ clears any small-order torsion component in $E(\mathbb{F}_p)[8]$.
+* **RFC 8032 Seed-Based `SigningKey`**: `SigningKey::from_bytes(&[u8; 32])` expands a 32-byte private seed via SHA-512, applies RFC 8032 clamping to derive $a \in \mathbb{Z}_\ell$ and $A = [a]B$, retains the secret `nonce_prefix`, and zeroizes secrets on `Drop`.
+* **Verification Policies**: `Ed25519Scheme::default()` uses `VerificationPolicy::Strict` (`[S]B + [-k]A - R = \mathcal{O}`); `Ed25519Scheme::with_policy(VerificationPolicy::Cofactored)` checks `[8]([S]B + [-k]A - R) = \mathcal{O}`. Both use variable-time `double_scalar_mul` on public inputs.
 
 ---
 
@@ -126,16 +119,13 @@ The `audit` subcommand (`src/cert.rs`) parses X.509 certificates (PEM, PEM bundl
 ## Library Usage
 
 ```rust
-use ed25519_cert_tool::ed25519::{Ed25519Scheme, SignatureScheme};
-use ed25519_cert_tool::math::Scalar;
+use ed25519_cert_tool::ed25519::{Ed25519Scheme, SignatureScheme, SigningKey};
 
-let scheme = Ed25519Scheme::default();
-let secret = Scalar::from_bytes_le_mod_order(&[42u8; 32]);
-let public_key = scheme.public_key(&secret);
+let signing_key = SigningKey::from_bytes(&[42u8; 32]);
 let msg = b"RFC 8032 test payload";
 
-let sig = scheme.sign(&secret, b"prefix", msg);
-assert!(scheme.verify(&public_key, msg, &sig));
+let sig = signing_key.sign(msg);
+assert!(Ed25519Scheme::default().verify(&signing_key.public_key(), msg, &sig));
 ```
 
 ---
@@ -171,9 +161,9 @@ cargo run --release -- prove-math
 # 1. Verify mathematical invariants: B on curve, [l]B == O, RFC 8032 compression round-trip
 ./target/release/ed25519-cert-tool prove-math
 
-# 2. Sign a raw payload
+# 2. Sign a raw payload using a 32-byte RFC 8032 seed file
 ./target/release/ed25519-cert-tool sign \
-  --secret-hex 0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20 \
+  --seed-file seed.hex \
   --message "tbsCertificate DER payload"
 
 # 3. Verify a raw signature

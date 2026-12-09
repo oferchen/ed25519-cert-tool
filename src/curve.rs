@@ -215,7 +215,10 @@ impl ExtendedPoint {
         acc
     }
 
-    /// 2-bit joint-window Shamir's trick: computes `[a]P + [b]Q` with 33% fewer additions.
+    /// Variable-time 2-bit joint-window Shamir's trick: computes `[a]P + [b]Q`.
+    ///
+    /// # Security
+    /// Variable-time in `a`, `b`, and `max_bits`; use **only** with public scalars (e.g. verification).
     pub fn double_scalar_mul(a: &Scalar, p: &Self, b: &Scalar, q: &Self) -> Self {
         let max_bits = a.bits().max(b.bits());
         if max_bits == 0 {
