@@ -38,12 +38,22 @@ pub enum VerificationPolicy {
     Cofactored,
 }
 
-/// RFC 8032 Section 5.1.5 seed-based Ed25519 signing key.
-#[derive(Clone)]
+/// RFC 8032 Section 5.1.5 seed-based Ed25519 signing key with zeroization on drop.
 pub struct SigningKey {
     scalar: Scalar,
     nonce_prefix: [u8; 32],
     public_key: ExtendedPoint,
+}
+
+impl Drop for SigningKey {
+    fn drop(&mut self) {
+        // SAFETY: Overwrites secret scalar and nonce_prefix in-place before deallocation.
+        unsafe {
+            std::ptr::write_volatile(&mut self.scalar, Scalar::ZERO);
+            std::ptr::write_volatile(&mut self.nonce_prefix, [0u8; 32]);
+        }
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 impl SigningKey {
@@ -57,7 +67,7 @@ impl SigningKey {
         let mut nonce_prefix = [0u8; 32];
         nonce_prefix.copy_from_slice(&digest[32..64]);
 
-        let public_key = ExtendedPoint::base_point().scalar_mul(&scalar);
+        let public_key = ExtendedPoint::scalar_mul_base(&scalar);
         Self {
             scalar,
             nonce_prefix,
@@ -80,7 +90,7 @@ impl SigningKey {
         r_hasher.update(message);
         let r_scalar = Scalar::from_bytes_le_mod_order(&r_hasher.finalize());
 
-        let r_point = ExtendedPoint::base_point().scalar_mul(&r_scalar);
+        let r_point = ExtendedPoint::scalar_mul_base(&r_scalar);
         let mut k_hasher = Sha512::new();
         k_hasher.update(r_point.encode());
         k_hasher.update(self.public_key.encode());
@@ -93,8 +103,6 @@ impl SigningKey {
 }
 
 pub trait SignatureScheme {
-    fn public_key(&self, secret: &Scalar) -> ExtendedPoint;
-    fn sign(&self, secret: &Scalar, nonce_prefix: &[u8], message: &[u8]) -> Signature;
     fn verify(&self, public_key: &ExtendedPoint, message: &[u8], sig: &Signature) -> bool;
 }
 
@@ -130,25 +138,6 @@ impl Ed25519Scheme {
 }
 
 impl SignatureScheme for Ed25519Scheme {
-    fn public_key(&self, secret: &Scalar) -> ExtendedPoint {
-        self.base.scalar_mul(secret)
-    }
-
-    fn sign(&self, secret: &Scalar, nonce_prefix: &[u8], message: &[u8]) -> Signature {
-        let pub_key = self.public_key(secret);
-
-        let mut r_hasher = Sha512::new();
-        r_hasher.update(nonce_prefix);
-        r_hasher.update(message);
-        let r_scalar = Scalar::from_bytes_le_mod_order(&r_hasher.finalize());
-
-        let r_point = self.base.scalar_mul(&r_scalar);
-        let k = self.challenge(&r_point, &pub_key, message);
-        let s = r_scalar.add(&k.mul(secret));
-
-        Signature { r: r_point, s }
-    }
-
     /// Verifies signature under the configured `VerificationPolicy` (`Strict` or `Cofactored`).
     fn verify(&self, public_key: &ExtendedPoint, message: &[u8], sig: &Signature) -> bool {
         let k = self.challenge(&sig.r, public_key, message);
@@ -172,14 +161,18 @@ mod tests {
 
     #[test]
     fn test_signature_serialization_and_errors() {
-        let scheme = Ed25519Scheme::default();
-        let secret = Scalar::from_bytes_le_mod_order(&[9u8; 32]);
-        let sig = scheme.sign(&secret, b"prefix", b"hello");
+        let sk = SigningKey::from_bytes(&[9u8; 32]);
+        let sig = sk.sign(b"hello");
 
         let bytes = sig.to_bytes();
         let parsed = Signature::from_bytes(&bytes).unwrap();
         assert_eq!(parsed.r, sig.r);
         assert_eq!(parsed.s, sig.s);
+
+        // Regression test: distinct seeds must produce distinct R commitments on the same message
+        let sk_other = SigningKey::from_bytes(&[10u8; 32]);
+        let sig_other = sk_other.sign(b"hello");
+        assert_ne!(sig.r, sig_other.r);
 
         // Out-of-range scalar s >= l
         let mut bad_s = bytes;

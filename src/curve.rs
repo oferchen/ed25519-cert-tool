@@ -35,10 +35,10 @@ fn sqrt_neg1() -> FieldElement {
 /// Extended Twisted Edwards point (X : Y : Z : T) where x = X/Z, y = Y/Z, xy = T/Z.
 #[derive(Clone, Copy, Debug)]
 pub struct ExtendedPoint {
-    pub x: FieldElement,
-    pub y: FieldElement,
-    pub z: FieldElement,
-    pub t: FieldElement,
+    x: FieldElement,
+    y: FieldElement,
+    z: FieldElement,
+    t: FieldElement,
 }
 
 impl PartialEq for ExtendedPoint {
@@ -59,16 +59,19 @@ impl ExtendedPoint {
     };
 
     pub fn base_point() -> Self {
-        let mut y_bytes = FieldElement::from_u64(4)
-            .mul(FieldElement::from_u64(5).inv())
-            .to_bytes();
-        y_bytes[31] &= 0x7F;
-        Self::decode(&y_bytes).expect("valid RFC 8032 base point")
+        static BASE: OnceLock<ExtendedPoint> = OnceLock::new();
+        *BASE.get_or_init(|| {
+            let mut y_bytes = FieldElement::from_u64(4)
+                .mul(FieldElement::from_u64(5).inv())
+                .to_bytes();
+            y_bytes[31] &= 0x7F;
+            Self::decode(&y_bytes).expect("valid RFC 8032 base point")
+        })
     }
 
     #[inline]
     pub fn is_identity(&self) -> bool {
-        self.x == FieldElement::ZERO && self.y == self.z
+        self.x.is_zero() && self.y.sub(self.z).is_zero()
     }
 
     /// Verifies projective curve equation: (-X^2 + Y^2)*Z^2 == Z^4 + d*X^2*Y^2.
@@ -137,21 +140,11 @@ impl ExtendedPoint {
     /// Constant-time conditional select between `self` (`choice == 0`) and `other` (`choice == 1`).
     #[inline(always)]
     fn ct_select(&self, other: &Self, choice: u64) -> Self {
-        let mask = 0u64.wrapping_sub(choice & 1);
-        let sel = |a: FieldElement, b: FieldElement| {
-            FieldElement([
-                a.0[0] ^ (mask & (a.0[0] ^ b.0[0])),
-                a.0[1] ^ (mask & (a.0[1] ^ b.0[1])),
-                a.0[2] ^ (mask & (a.0[2] ^ b.0[2])),
-                a.0[3] ^ (mask & (a.0[3] ^ b.0[3])),
-                a.0[4] ^ (mask & (a.0[4] ^ b.0[4])),
-            ])
-        };
         Self {
-            x: sel(self.x, other.x),
-            y: sel(self.y, other.y),
-            z: sel(self.z, other.z),
-            t: sel(self.t, other.t),
+            x: self.x.ct_select(other.x, choice),
+            y: self.y.ct_select(other.y, choice),
+            z: self.z.ct_select(other.z, choice),
+            t: self.t.ct_select(other.t, choice),
         }
     }
 
@@ -190,8 +183,29 @@ impl ExtendedPoint {
             if w < 63 {
                 acc = acc.double().double().double().double();
             }
-            let nib = ((k.0[w / 16] >> ((w % 16) * 4)) & 0x0f) as usize;
+            let nib = k.nibble_at(w);
             acc = acc.add(&Self::ct_table_lookup(&table, nib));
+        }
+        acc
+    }
+
+    /// Constant-time precomputed fixed-base multiplication `[k]B` (0 point doublings).
+    pub fn scalar_mul_base(k: &Scalar) -> Self {
+        static BASE_TABLE: OnceLock<Box<[[ExtendedPoint; 16]; 64]>> = OnceLock::new();
+        let table = BASE_TABLE.get_or_init(|| {
+            let mut tbl = Box::new([[Self::IDENTITY; 16]; 64]);
+            let mut base_w = Self::base_point();
+            for row in tbl.iter_mut() {
+                *row = base_w.build_window_table();
+                base_w = base_w.double().double().double().double();
+            }
+            tbl
+        });
+
+        let mut acc = Self::IDENTITY;
+        for (w, row) in table.iter().enumerate() {
+            let nib = k.nibble_at(w);
+            acc = acc.add(&Self::ct_table_lookup(row, nib));
         }
         acc
     }
@@ -225,7 +239,10 @@ impl ExtendedPoint {
         acc
     }
 
-    /// 2-bit joint-window Shamir's trick: computes `[a]P + [b]Q` with 33% fewer additions.
+    /// Variable-time 2-bit joint-window Shamir's trick: computes `[a]P + [b]Q`.
+    ///
+    /// # Security
+    /// Variable-time in `a`, `b`, and `max_bits`; use **only** with public scalars (e.g. verification).
     pub fn double_scalar_mul(a: &Scalar, p: &Self, b: &Scalar, q: &Self) -> Self {
         let max_bits = a.bits().max(b.bits());
         if max_bits == 0 {
@@ -368,6 +385,8 @@ mod tests {
 
         let zero = Scalar::from_bytes_le_mod_order(&[0u8; 32]);
         assert!(base.scalar_mul(&zero).is_identity());
+        assert!(ExtendedPoint::scalar_mul_base(&zero).is_identity());
+        assert_eq!(ExtendedPoint::scalar_mul_base(&s1), p);
         assert!(ExtendedPoint::double_scalar_mul(&zero, &p, &zero, &q).is_identity());
 
         // Adversarial decoding: reject noncanonical y >= p (y == p and y == p + 1)
