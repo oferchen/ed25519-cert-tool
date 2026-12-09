@@ -1,13 +1,42 @@
 === ed25519-cert-tool CI Verification Report ===
-Commit: 0c060c0fb984e8c45ae6fd1675b63eec18d9bfe1
+Commit: d3c1b2504de1a2b05ed865f7a0043ad0de2f4ad2
 Runner: macos-latest
 
---- openssl x509 (Ed25519 CA Certificate) ---
-subject=CN=CI-Ed25519-Root-CA
-issuer=CN=CI-Ed25519-Root-CA
-notBefore=Dec  9 20:32:18 2026 GMT
-notAfter=Dec  9 20:32:18 2027 GMT
-serial=3F0AE172CE7D789747E85420B3DF15C13F500044
+--- OpenSSL Key Generation & X.509 Certificate ---
+OpenSSL 4.1.0 23 Oct 2026 (Library: OpenSSL 4.1.0 23 Oct 2026)
+$ openssl genpkey -algorithm Ed25519 -out /tmp/ci-ed25519-ca.key
+ED25519 Public-Key:
+pub:
+    5c:90:87:43:ed:24:25:15:32:26:51:1b:11:57:29:dc:
+    ec:95:a9:c0:f3:90:4e:5a:6c:fe:c2:8e:05:6b:4f:c3
+$ openssl req -new -x509 -key /tmp/ci-ed25519-ca.key -out /tmp/ci-ed25519-ca.pem -days 365 -subj "/CN=CI-Ed25519-Root-CA" -addext "basicConstraints=critical,CA:TRUE"
+Certificate:
+    Data:
+        Version: 3 (0x2)
+        Serial Number:
+            36:d9:45:fb:58:86:c2:4e:8d:52:2b:14:7e:0d:aa:bc:52:c2:90:6b
+        Signature Algorithm: ED25519
+        Issuer: CN=CI-Ed25519-Root-CA
+        Validity
+            Not Before: Dec  9 20:45:09 2026 GMT
+            Not After : Dec  9 20:45:09 2027 GMT
+        Subject: CN=CI-Ed25519-Root-CA
+        Subject Public Key Info:
+            Public Key Algorithm: ED25519
+                ED25519 Public-Key:
+                pub:
+                    5c:90:87:43:ed:24:25:15:32:26:51:1b:11:57:29:dc:
+                    ec:95:a9:c0:f3:90:4e:5a:6c:fe:c2:8e:05:6b:4f:c3
+        X509v3 extensions:
+            X509v3 Subject Key Identifier: 
+                39:B7:7F:FD:05:9E:F3:84:2A:3B:C1:69:0B:E8:99:3C:87:2F:54:05
+            X509v3 Basic Constraints: critical
+                CA:TRUE
+    Signature Algorithm: ED25519
+    Signature Value:
+        9a:4a:0c:88:1b:61:18:57:e0:fd:af:7b:fc:e1:db:9c:eb:70:be:41:a2:0a:81:0b:
+        db:c9:f0:8c:5b:af:99:07:88:ea:65:21:e4:8f:38:1d:68:49:ee:06:9d:e3:08:d1:
+        59:0b:c0:a6:fa:bb:28:70:2e:48:74:60:67:99:15:01
 
 --- prove-math ---
 PASS: B in E(F_p), [l]B == O, and RFC 8032 compression verified (simd=aarch64-neon).
