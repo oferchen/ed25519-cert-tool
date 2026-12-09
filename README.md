@@ -1,6 +1,39 @@
 # ed25519-cert-tool
 
-First-principles Rust implementation of **Ed25519** (RFC 8032 / RFC 8410) X.509 certificate verification, mathematical invariant proving, and cryptographic risk auditing.
+[![CI](https://github.com/oferchen/ed25519-cert-tool/actions/workflows/ci.yml/badge.svg)](https://github.com/oferchen/ed25519-cert-tool/actions/workflows/ci.yml)
+
+First-principles Rust library and CLI for **Ed25519** (RFC 8032 / RFC 8410) cryptography, X.509 certificate & chain verification, mathematical invariant proving, and post-quantum / ECDLP risk auditing.
+
+---
+
+## Architecture
+
+| Module | Responsibility |
+| :--- | :--- |
+| [`src/lib.rs`](src/lib.rs) | Public library root exposing cryptographic primitives and certificate auditing |
+| [`src/math.rs`](src/math.rs) | $\mathbb{F}_{2^{255}-19}$ radix-$2^{51}$ field arithmetic and $\mathbb{Z}_\ell$ scalar arithmetic |
+| [`src/simd.rs`](src/simd.rs) | CPU-dispatched SIMD limb kernels (AArch64 NEON, x86_64 AVX2/SSE2, scalar fallback) |
+| [`src/curve.rs`](src/curve.rs) | Extended Twisted Edwards $(X:Y:Z:T)$ group laws, windowed scalar multiplication, RFC 8032 compression |
+| [`src/ed25519.rs`](src/ed25519.rs) | `SignatureScheme` trait, Ed25519 signing, and zero-inversion cofactored verification |
+| [`src/cert.rs`](src/cert.rs) | PEM/DER X.509 parsing, Ed25519 chain verification, and parallel `audit_der_batch` risk auditing |
+| [`src/cli.rs`](src/cli.rs) / [`src/main.rs`](src/main.rs) | `clap` CLI subcommands (`prove-math`, `sign`, `verify`, `verify-cert`, `verify-chain`, `audit`) |
+| [`src/error.rs`](src/error.rs) | Structured `CryptoError` enum via `thiserror` |
+
+---
+
+## Performance & SIMD Optimizations
+
+* **CPU-Dispatched SIMD/NEON (`src/simd.rs`)**:
+  * **AArch64 NEON**: Uses `vld1q_u64` / `vaddq_u64` / `vsubq_u64` / `vst1q_u64` with a zero-branch `#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]` fast path.
+  * **x86_64 AVX2 & SSE2**: Runtime detection via `is_x86_feature_detected!("avx2")` for 256-bit `_mm256_add_epi64` / `_mm256_sub_epi64`, falling back to baseline 128-bit SSE2.
+* **Symmetric Squaring & Word Packing (`src/math.rs`)**:
+  * `FieldElement::square` exploits cross-term symmetry to use **15 `u128` products** instead of 25.
+  * `FieldElement::to_bytes` packs the five 51-bit limbs directly into four `u64` little-endian words without bit-by-bit loops.
+* **Windowed Scalar Multiplication (`src/curve.rs`)**:
+  * **4-bit Fixed Window (`scalar_mul`)**: Uses a 16-entry stack-allocated `[ExtendedPoint; 16]` table (0 heap allocations), cutting point additions by ~50%.
+  * **2-bit Joint-Window Shamir's Trick (`double_scalar_mul`)**: Precomputes $[i]P + [j]Q$ for $i, j \in \{0..3\}$ on the stack, cutting point additions during signature verification by ~33%.
+* **Parallel X.509 Fleet Auditing (`src/cert.rs`)**:
+  * `audit_der_batch` parallelizes DER parsing and risk classification across `std::thread::available_parallelism()` via `std::thread::scope` for bundles of $\ge 8$ certificates.
 
 ---
 
@@ -40,7 +73,7 @@ which fixes the curve parameter $d = -\frac{486662 - 2}{486662 + 2} = -\frac{121
   * **Complete Unified Addition (`add`)**: Hisil et al. (2008) formulas for $a = -1$, valid for all point pairs (including doubling and $\mathcal{O}$) with $0$ inversions.
   * **Dedicated Doubling (`double`)**: $4\text{S} + 4\text{M}$ with $0$ inversions.
   * **Projective Equality (`PartialEq`)**: Checks $X_1 Z_2 = X_2 Z_1$ and $Y_1 Z_2 = Y_2 Z_1$ without inversion.
-  * **Shamir's Trick (`double_scalar_mul`)**: Computes $[a]P + [b]Q$ in a single doubling loop using precomputed $P + Q$.
+  * **2-Bit Joint-Window Shamir's Trick (`double_scalar_mul`)**: Computes $[a]P + [b]Q$ in a single doubling loop using a 16-entry stack table.
 * **RFC 8032 Compression & Decompression (`encode` / `decode`)**:
   * `encode` uses a single inversion ($Z^{-1}$) to recover $(x, y)$, serializes $y$ in 32 little-endian bytes, and stores `x.is_odd()` in bit 255.
   * `decode` solves $x^2 = \frac{y^2 - 1}{d y^2 + 1} = \frac{u}{v} \pmod p$. Since $p \equiv 5 \pmod 8$, it computes the candidate root:
@@ -86,17 +119,38 @@ The `audit` subcommand (`src/cert.rs`) parses X.509 certificates (PEM, PEM bundl
 
 ---
 
-## Build, Test, and Usage
+## Library Usage
+
+```rust
+use ed25519_cert_tool::ed25519::{Ed25519Scheme, SignatureScheme};
+use ed25519_cert_tool::math::Scalar;
+
+let scheme = Ed25519Scheme::default();
+let secret = Scalar::from_bytes_le_mod_order(&[42u8; 32]);
+let public_key = scheme.public_key(&secret);
+let msg = b"RFC 8032 test payload";
+
+let sig = scheme.sign(&secret, b"prefix", msg);
+assert!(scheme.verify(&public_key, msg, &sig));
+```
+
+---
+
+## Build, Test, & CI
 
 ```bash
 make all
 ```
 
-Or invoke `cargo` directly:
+CI (`.github/workflows/ci.yml`) runs across `ubuntu-latest` and `macos-latest`:
 
 ```bash
-cargo build --release
-cargo test --release
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo nextest run --all-targets
+cargo test --doc
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items
+cargo run --release -- prove-math
 ```
 
 ### CLI Examples
