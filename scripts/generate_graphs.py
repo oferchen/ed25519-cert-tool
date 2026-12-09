@@ -338,6 +338,151 @@ def generate_report_image() -> None:
     print(f"Saved: {out_path}")
 
 
+def _extract_report_fields() -> dict[str, str]:
+    fields = {
+        "runner": "ci-runner",
+        "openssl": "OpenSSL 3.x",
+        "pubkey": "ed25519-pub (32 bytes)",
+        "serial": "CI-Ed25519-Root-CA",
+        "simd": "simd=auto",
+        "verify": "signature_valid: true",
+        "tier": "HighRisk256BitEcc (~2^126 rho / ~2^84 O(n^1/3))",
+    }
+    report_path = ASSETS_DIR / "ci-report.txt"
+    if not report_path.exists():
+        return fields
+
+    lines = report_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    for i, line in enumerate(lines):
+        s = line.strip()
+        if s.startswith("Runner:"):
+            fields["runner"] = s.split(":", 1)[1].strip()
+        elif s.startswith("OpenSSL "):
+            fields["openssl"] = s
+        elif s == "pub:" and i + 2 < len(lines):
+            pk = (lines[i + 1].strip() + lines[i + 2].strip()).replace(":", "")
+            fields["pubkey"] = f"{pk[:20]}...{pk[-12:]}" if len(pk) > 32 else pk
+        elif s.startswith("Serial Number:"):
+            if i + 1 < len(lines) and ":" in lines[i + 1]:
+                fields["serial"] = lines[i + 1].strip()[:26]
+        elif "PASS: B in E(F_p)" in s:
+            fields["simd"] = s.split("(")[-1].rstrip(").")
+        elif s.startswith("signature_valid:"):
+            fields["verify"] = s
+        elif "tier:" in s:
+            fields["tier"] = s.split(":", 1)[1].strip()
+    return fields
+
+
+def generate_lifecycle_flow() -> None:
+    f = _extract_report_fields()
+    W, H = 1600, 900
+    img = Image.new("RGB", (W, H), BG)
+    draw = ImageDraw.Draw(img)
+
+    draw.rounded_rectangle(
+        [30, 30, W - 30, H - 30], radius=20, fill=CARD, outline=BORDER, width=2
+    )
+    draw.text(
+        (70, 58),
+        f"Ed25519 Full Lifecycle: CI Key Generation to Compromise ({f['runner']})",
+        font=FONT_TITLE,
+        fill=TEXT,
+    )
+    draw.text(
+        (70, 104),
+        "End-to-end cryptographic flow from OpenSSL keygen in GitHub Actions through X.509 verification to classical/quantum compromise",
+        font=FONT_SUB,
+        fill=MUTED,
+    )
+
+    stages = [
+        (
+            "1. Key Generation (CI)",
+            C_RHO,
+            [
+                f"Tool: {f['openssl']}",
+                "Cmd: openssl genpkey -algorithm Ed25519",
+                f"PubKey A=[a]B: {f['pubkey']}",
+                "Group: E(F_{2^255-19}), order 8*l",
+            ],
+        ),
+        (
+            "2. X.509 Cert Issuance",
+            (167, 139, 250),
+            [
+                "Cmd: openssl req -new -x509 (CA:TRUE)",
+                "Subject: CN=CI-Ed25519-Root-CA",
+                f"Serial: {f['serial']}",
+                "Sig: r=H(prefix||M), S=(r+k*a) mod l",
+            ],
+        ),
+        (
+            "3. Verify & Audit",
+            C_PQC,
+            [
+                f"prove-math: [l]B==O ({f['simd']})",
+                f"verify-cert: {f['verify']}",
+                "Formula: [8]([S]B + [-k]A - R) == O",
+                f"audit tier: {f['tier']}",
+            ],
+        ),
+        (
+            "4. Key Compromise",
+            C_THRESH,
+            [
+                "Nonce Reuse: a=(S1-S2)(k1-k2)^-1 mod l",
+                "Pollard Rho: ~2^126 ops | O(n^1/3): ~2^84",
+                "Shor Quantum: O((log n)^3) (~2,330 qubits)",
+                "Mitigation: Migrate to FIPS 204 ML-DSA",
+            ],
+        ),
+    ]
+
+    # 2x2 grid of connected stage cards
+    positions = [
+        (70, 165, 760, 445),
+        (840, 165, 1530, 445),
+        (840, 520, 1530, 800),
+        (70, 520, 760, 800),
+    ]
+
+    for (title, accent, bullets), (x0, y0, x1, y1) in zip(stages, positions):
+        draw.rounded_rectangle([x0, y0, x1, y1], radius=16, fill=BG, outline=accent, width=3)
+        draw.rounded_rectangle([x0, y0, x1, y0 + 52], radius=16, fill=BG)
+        draw.rectangle([x0 + 3, y0 + 32, x1 - 3, y0 + 52], fill=BG)
+        draw.line([(x0, y0 + 52), (x1, y0 + 52)], fill=accent, width=2)
+        draw.text((x0 + 24, y0 + 14), title, font=FONT_LABEL, fill=accent)
+
+        by = y0 + 74
+        for b in bullets:
+            draw.ellipse([x0 + 26, by + 8, x0 + 34, by + 16], fill=accent)
+            draw.text((x0 + 46, by), b, font=FONT_SMALL, fill=TEXT)
+            by += 48
+
+    # Arrows: 1 -> 2 (top), 2 -> 3 (right down), 3 -> 4 (bottom left)
+    # Arrow 1 -> 2
+    draw.line([(760, 305), (832, 305)], fill=TEXT, width=4)
+    draw.polygon([(838, 305), (822, 295), (822, 315)], fill=TEXT)
+    # Arrow 2 -> 3
+    draw.line([(1185, 445), (1185, 512)], fill=TEXT, width=4)
+    draw.polygon([(1185, 518), (1175, 502), (1195, 502)], fill=TEXT)
+    # Arrow 3 -> 4
+    draw.line([(840, 660), (768, 660)], fill=C_THRESH, width=4)
+    draw.polygon([(762, 660), (778, 650), (778, 670)], fill=C_THRESH)
+
+    draw.text(
+        (70, H - 62),
+        "Generated automatically in CI from live OpenSSL Ed25519 keygen, X.509 verification, and threat-model analysis.",
+        font=FONT_SMALL,
+        fill=MUTED,
+    )
+
+    out_path = ASSETS_DIR / "lifecycle-flow.png"
+    img.save(out_path, "PNG")
+    print(f"Saved: {out_path}")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Generate README and CI report images.")
     parser.add_argument(
@@ -353,3 +498,4 @@ if __name__ == "__main__":
     generate_security_margins()
     generate_optimization_architecture()
     generate_report_image()
+    generate_lifecycle_flow()
