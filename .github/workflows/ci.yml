@@ -92,6 +92,7 @@ jobs:
           test -s "assets/${{ matrix.os }}/security-margins.png"
           test -s "assets/${{ matrix.os }}/optimization-architecture.png"
           test -s "assets/${{ matrix.os }}/ci-report.png"
+          test -s "assets/${{ matrix.os }}/lifecycle-flow.png"
           test -s "assets/${{ matrix.os }}/ci-report.txt"
 
       - name: Upload per-platform graph & log artifacts
@@ -127,6 +128,7 @@ jobs:
           cp assets/ubuntu-latest/security-margins.png assets/security-margins.png
           cp assets/ubuntu-latest/optimization-architecture.png assets/optimization-architecture.png
           cp assets/ubuntu-latest/ci-report.png assets/ci-report.png
+          cp assets/ubuntu-latest/lifecycle-flow.png assets/lifecycle-flow.png
           cp assets/ubuntu-latest/ci-report.txt assets/ci-report.txt
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
