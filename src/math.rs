@@ -105,14 +105,7 @@ impl FieldElement {
 
     #[inline]
     pub fn add(self, rhs: Self) -> Self {
-        Self([
-            self.0[0] + rhs.0[0],
-            self.0[1] + rhs.0[1],
-            self.0[2] + rhs.0[2],
-            self.0[3] + rhs.0[3],
-            self.0[4] + rhs.0[4],
-        ])
-        .reduce_weak()
+        Self(crate::simd::add_limbs_5(self.0, rhs.0)).reduce_weak()
     }
 
     /// Computes (self - rhs) mod p by adding 2p to prevent underflow.
@@ -120,14 +113,8 @@ impl FieldElement {
     pub fn sub(self, rhs: Self) -> Self {
         const TWO_P_0: u64 = (1u64 << 52) - 38;
         const TWO_P_I: u64 = (1u64 << 52) - 2;
-        Self([
-            (self.0[0] + TWO_P_0) - rhs.0[0],
-            (self.0[1] + TWO_P_I) - rhs.0[1],
-            (self.0[2] + TWO_P_I) - rhs.0[2],
-            (self.0[3] + TWO_P_I) - rhs.0[3],
-            (self.0[4] + TWO_P_I) - rhs.0[4],
-        ])
-        .reduce_weak()
+        const BIAS: [u64; 5] = [TWO_P_0, TWO_P_I, TWO_P_I, TWO_P_I, TWO_P_I];
+        Self(crate::simd::sub_limbs_5_biased(self.0, BIAS, rhs.0)).reduce_weak()
     }
 
     #[inline]

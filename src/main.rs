@@ -4,6 +4,7 @@ mod curve;
 mod ed25519;
 mod error;
 mod math;
+mod simd;
 
 use clap::Parser;
 use cli::{Cli, Commands};
@@ -34,7 +35,10 @@ fn run(cli: Cli) -> Result<()> {
             );
             let roundtrip = ExtendedPoint::decode(&base.encode())?;
             assert_eq!(base, roundtrip, "Encode/decode round-trip must match");
-            println!("PASS: B in E(F_p), [l]B == O, and RFC 8032 compression verified.");
+            println!(
+                "PASS: B in E(F_p), [l]B == O, and RFC 8032 compression verified (simd={}).",
+                simd::active_backend()
+            );
         }
 
         Commands::Sign {
