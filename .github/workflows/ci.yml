@@ -15,6 +15,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     permissions:
       contents: write
+      pull-requests: write
     strategy:
       fail-fast: false
       matrix:
@@ -52,8 +53,28 @@ jobs:
           RUSTDOCFLAGS: "-D warnings"
         run: cargo doc --no-deps --document-private-items
 
-      - name: Verify mathematical invariants (release)
-        run: cargo run --release -- prove-math
+      - name: Verify mathematical invariants & real Ed25519 certificate (release)
+        run: |
+          cargo build --release
+          openssl genpkey -algorithm Ed25519 -out /tmp/ci-ed25519-ca.key
+          openssl req -new -x509 -key /tmp/ci-ed25519-ca.key -out /tmp/ci-ed25519-ca.pem \
+            -days 365 -subj "/CN=CI-Ed25519-Root-CA" \
+            -addext "basicConstraints=critical,CA:TRUE"
+          mkdir -p assets
+          {
+            echo "=== ed25519-cert-tool CI Verification Report ==="
+            echo "Commit: ${GITHUB_SHA}"
+            echo "Runner: ${{ matrix.os }}"
+            echo ""
+            echo "--- prove-math ---"
+            ./target/release/ed25519-cert-tool prove-math
+            echo ""
+            echo "--- verify-cert (OpenSSL Ed25519 X.509) ---"
+            ./target/release/ed25519-cert-tool verify-cert --cert /tmp/ci-ed25519-ca.pem
+            echo ""
+            echo "--- audit (OpenSSL Ed25519 X.509) ---"
+            ./target/release/ed25519-cert-tool audit --cert /tmp/ci-ed25519-ca.pem
+          } | tee assets/ci-report.txt
 
       - name: Set up Python for graph generation
         uses: actions/setup-python@v5
@@ -66,24 +87,29 @@ jobs:
           python scripts/generate_graphs.py
           test -s assets/security-margins.png
           test -s assets/optimization-architecture.png
+          test -s assets/ci-report.txt
 
-      - name: Upload generated graph artifacts
+      - name: Upload generated graph & log artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: graphs-${{ matrix.os }}
-          path: assets/*.png
+          name: ci-assets-${{ matrix.os }}
+          path: |
+            assets/*.png
+            assets/ci-report.txt
 
-      - name: Publish CI-generated graphs to ci-assets branch
+      - name: Publish CI-generated assets & open PR from ci-assets
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.os == 'ubuntu-latest'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TMP_DIR=$(mktemp -d)
-          mkdir -p "$TMP_DIR/assets"
-          cp assets/*.png "$TMP_DIR/assets/"
-          cd "$TMP_DIR"
-          git init -b ci-assets
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add assets/*.png
-          git commit -m "ci: publish generated README graphs for ${GITHUB_SHA::7}"
-          git remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
+          git checkout -B ci-assets
+          git add -f assets/*.png assets/ci-report.txt
+          git commit -m "ci: update generated graphs and Ed25519 verification log (${GITHUB_SHA::7})"
           git push --force origin ci-assets
+          if ! gh pr list --head ci-assets --base main --state open --json number --jq '.[0].number' | grep -q .; then
+            gh pr create --base main --head ci-assets \
+              --title "ci: update generated graphs and Ed25519 verification log" \
+              --body "Automated CI update containing generated graphs and verification/audit output from a real OpenSSL Ed25519 X.509 certificate." || true
+          fi
