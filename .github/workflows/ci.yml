@@ -53,18 +53,22 @@ jobs:
       - name: Verify mathematical invariants & real Ed25519 certificate (release)
         run: |
           cargo build --release
-          openssl genpkey -algorithm Ed25519 -out /tmp/ci-ed25519-ca.key
-          openssl req -new -x509 -key /tmp/ci-ed25519-ca.key -out /tmp/ci-ed25519-ca.pem \
-            -days 365 -subj "/CN=CI-Ed25519-Root-CA" \
-            -addext "basicConstraints=critical,CA:TRUE"
           mkdir -p "assets/${{ matrix.os }}"
           {
             echo "=== ed25519-cert-tool CI Verification Report ==="
             echo "Commit: ${GITHUB_SHA}"
             echo "Runner: ${{ matrix.os }}"
             echo ""
-            echo "--- openssl x509 (Ed25519 CA Certificate) ---"
-            openssl x509 -in /tmp/ci-ed25519-ca.pem -noout -subject -issuer -dates -serial
+            echo "--- OpenSSL Key Generation & X.509 Certificate ---"
+            openssl version
+            echo "$ openssl genpkey -algorithm Ed25519 -out /tmp/ci-ed25519-ca.key"
+            openssl genpkey -algorithm Ed25519 -out /tmp/ci-ed25519-ca.key
+            openssl pkey -in /tmp/ci-ed25519-ca.key -pubout -text -noout
+            echo "$ openssl req -new -x509 -key /tmp/ci-ed25519-ca.key -out /tmp/ci-ed25519-ca.pem -days 365 -subj \"/CN=CI-Ed25519-Root-CA\" -addext \"basicConstraints=critical,CA:TRUE\""
+            openssl req -new -x509 -key /tmp/ci-ed25519-ca.key -out /tmp/ci-ed25519-ca.pem \
+              -days 365 -subj "/CN=CI-Ed25519-Root-CA" \
+              -addext "basicConstraints=critical,CA:TRUE"
+            openssl x509 -in /tmp/ci-ed25519-ca.pem -text -noout
             echo ""
             echo "--- prove-math ---"
             ./target/release/ed25519-cert-tool prove-math
