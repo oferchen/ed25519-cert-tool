@@ -80,3 +80,4 @@ rust-project.json
 *.profraw
 *.profdata
 .DS_Store
+assets/*.png

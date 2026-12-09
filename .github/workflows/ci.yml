@@ -13,6 +13,8 @@ jobs:
   test:
     name: Test & Docs (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -70,3 +72,18 @@ jobs:
         with:
           name: graphs-${{ matrix.os }}
           path: assets/*.png
+
+      - name: Publish CI-generated graphs to ci-assets branch
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.os == 'ubuntu-latest'
+        run: |
+          TMP_DIR=$(mktemp -d)
+          mkdir -p "$TMP_DIR/assets"
+          cp assets/*.png "$TMP_DIR/assets/"
+          cd "$TMP_DIR"
+          git init -b ci-assets
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add assets/*.png
+          git commit -m "ci: publish generated README graphs for ${GITHUB_SHA::7}"
+          git remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
+          git push --force origin ci-assets
