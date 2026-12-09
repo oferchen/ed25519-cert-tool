@@ -623,4 +623,162 @@ pub(crate) mod tests {
         let _ = fs::remove_file(&pem_path);
         let _ = fs::remove_file(&empty_pem_path);
     }
+
+    #[test]
+    fn test_p256_multithreaded_fleet_audit_and_rejection() {
+        const OID_EC_PUBLIC_KEY_BYTES: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01]; // 1.2.840.10045.2.1
+        let mut p256_uncompressed_pk = [0u8; 65];
+        p256_uncompressed_pk[0] = 0x04;
+
+        let fleet_ders: Vec<Vec<u8>> = (0..32)
+            .map(|i| {
+                let cn = format!("svc-{i}.p256.internal");
+                build_test_cert_der(
+                    &cn,
+                    "Corp-P256-CA",
+                    i == 0,
+                    OID_P256_SHA256_BYTES,
+                    OID_EC_PUBLIC_KEY_BYTES,
+                    &p256_uncompressed_pk,
+                    None,
+                )
+            })
+            .collect();
+
+        let workers = 4usize;
+        let chunk_size = fleet_ders.len() / workers;
+
+        std::thread::scope(|s| {
+            let handles: Vec<_> = fleet_ders
+                .chunks(chunk_size)
+                .map(|chunk| {
+                    s.spawn(move || {
+                        for der in chunk {
+                            let report = audit_der(der).expect("valid P-256 DER");
+                            assert_eq!(report.sig_oid, "1.2.840.10045.4.3.2");
+                            assert_eq!(report.sig_alg_name, "ECDSA-SHA256");
+                            assert_eq!(report.pk_oid, "1.2.840.10045.2.1");
+                            assert_eq!(report.pk_bits, 520);
+                            assert_eq!(report.tier, RiskTier::HighRisk256BitEcc);
+                            assert_eq!(report.classical_rho_bits, Some(128));
+                            assert_eq!(report.sub_sqrt_bits, Some(85));
+                            assert!(report.shor_vulnerable);
+
+                            // Strict Ed25519 parser must reject P-256 certificates
+                            assert!(matches!(
+                                Ed25519Cert::from_der(der),
+                                Err(CryptoError::UnsupportedOid { ref oid }) if oid == "1.2.840.10045.4.3.2"
+                            ));
+                        }
+                        chunk.len()
+                    })
+                })
+                .collect();
+
+            let total_audited: usize = handles.into_iter().map(|h| h.join().unwrap()).sum();
+            assert_eq!(total_audited, 32);
+        });
+    }
+
+    #[test]
+    fn test_multithreaded_mixed_fleet_audit_and_ed25519_chain() {
+        const OID_P384_SHA384_BYTES: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x03];
+        const OID_MLDSA44_BYTES: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x11];
+        const OID_SHA1_RSA_BYTES: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x05];
+
+        let scheme = Ed25519Scheme::default();
+        let root_sec = Scalar::from_bytes_le_mod_order(&[11u8; 32]);
+        let root_pub = scheme.public_key(&root_sec).encode();
+        let leaf_sec = Scalar::from_bytes_le_mod_order(&[12u8; 32]);
+        let leaf_pub = scheme.public_key(&leaf_sec).encode();
+
+        let root_ed = build_test_cert_der(
+            "EdRoot",
+            "EdRoot",
+            true,
+            OID_ED25519_BYTES,
+            OID_ED25519_BYTES,
+            &root_pub,
+            Some(&root_sec),
+        );
+        let leaf_ed = build_test_cert_der(
+            "EdLeaf",
+            "EdRoot",
+            false,
+            OID_ED25519_BYTES,
+            OID_ED25519_BYTES,
+            &leaf_pub,
+            Some(&root_sec),
+        );
+        let p256_der = build_test_cert_der(
+            "P256",
+            "P256CA",
+            false,
+            OID_P256_SHA256_BYTES,
+            OID_P256_SHA256_BYTES,
+            &[0x04u8; 65],
+            None,
+        );
+        let p384_der = build_test_cert_der(
+            "P384",
+            "P384CA",
+            false,
+            OID_P384_SHA384_BYTES,
+            OID_P384_SHA384_BYTES,
+            &[0x04u8; 97],
+            None,
+        );
+        let mldsa_der = build_test_cert_der(
+            "MLDSA",
+            "PQCCA",
+            false,
+            OID_MLDSA44_BYTES,
+            OID_MLDSA44_BYTES,
+            &[0x01u8; 32],
+            None,
+        );
+        let sha1_der = build_test_cert_der(
+            "LegacySHA1",
+            "LegacyCA",
+            false,
+            OID_SHA1_RSA_BYTES,
+            OID_SHA1_RSA_BYTES,
+            &[0x01u8; 32],
+            None,
+        );
+
+        let mixed = vec![p256_der, leaf_ed.clone(), p384_der, mldsa_der, sha1_der];
+
+        std::thread::scope(|s| {
+            let mut handles = Vec::new();
+            for _ in 0..4 {
+                let batch = &mixed;
+                let leaf_ref = &leaf_ed;
+                let root_ref = &root_ed;
+                let scheme_ref = &scheme;
+                handles.push(s.spawn(move || {
+                    let mut counts = [0usize; 4]; // Critical, HighRisk, Interim, PQC
+                    for der in batch {
+                        match audit_der(der).unwrap().tier {
+                            RiskTier::CriticalWeakOrBroken => counts[0] += 1,
+                            RiskTier::HighRisk256BitEcc => counts[1] += 1,
+                            RiskTier::InterimSafeEcc => counts[2] += 1,
+                            RiskTier::PostQuantumSafe => counts[3] += 1,
+                            RiskTier::Other => {}
+                        }
+                    }
+                    let chain = vec![
+                        Ed25519Cert::from_der(leaf_ref).unwrap(),
+                        Ed25519Cert::from_der(root_ref).unwrap(),
+                    ];
+                    verify_chain(scheme_ref, &chain).unwrap();
+                    counts
+                }));
+            }
+
+            for h in handles {
+                assert_eq!(h.join().unwrap(), [1, 2, 1, 1]);
+            }
+        });
+    }
 }
