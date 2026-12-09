@@ -1,20 +1,16 @@
 //! First-principles Ed25519 X.509 certificate verifier, mathematical invariant prover,
 //! and cryptographic risk auditor.
 
-mod cert;
 mod cli;
-mod curve;
-mod ed25519;
-mod error;
-mod math;
-mod simd;
 
 use clap::Parser;
 use cli::{Cli, Commands};
-use curve::ExtendedPoint;
-use ed25519::{Ed25519Scheme, Signature, SignatureScheme};
-use error::{CryptoError, Result};
-use math::{subgroup_order, Scalar};
+use ed25519_cert_tool::cert;
+use ed25519_cert_tool::curve::ExtendedPoint;
+use ed25519_cert_tool::ed25519::{Ed25519Scheme, Signature, SignatureScheme};
+use ed25519_cert_tool::error::{CryptoError, Result};
+use ed25519_cert_tool::math::{subgroup_order, Scalar};
+use ed25519_cert_tool::simd;
 
 fn decode_fixed<const N: usize>(hex_str: &str) -> Result<[u8; N]> {
     let bytes = hex::decode(hex_str)?;
@@ -231,28 +227,69 @@ mod tests {
         ));
 
         // VerifyCert, VerifyChain, Audit
-        let oid_ed = &[0x2b, 0x65, 0x70];
+        let tlv = |tag: u8, val: &[u8]| -> Vec<u8> {
+            let mut out = vec![tag];
+            if val.len() < 128 {
+                out.push(val.len() as u8);
+            } else {
+                out.push(0x81);
+                out.push(val.len() as u8);
+            }
+            out.extend_from_slice(val);
+            out
+        };
+        let bit_str = |b: &[u8]| -> Vec<u8> { tlv(0x03, &[&[0x00], b].concat()) };
+        let build_cert = |cn: &str, issuer_cn: &str, is_ca: bool, pub_k: &[u8]| -> Vec<u8> {
+            let oid_ed = tlv(0x30, &tlv(0x06, &[0x2b, 0x65, 0x70]));
+            let name = |s: &str| {
+                tlv(
+                    0x30,
+                    &tlv(
+                        0x31,
+                        &tlv(
+                            0x30,
+                            &[tlv(0x06, &[0x55, 0x04, 0x03]), tlv(0x0c, s.as_bytes())].concat(),
+                        ),
+                    ),
+                )
+            };
+            let validity = tlv(
+                0x30,
+                &[tlv(0x17, b"260101000000Z"), tlv(0x17, b"360101000000Z")].concat(),
+            );
+            let spki = tlv(0x30, &[oid_ed.clone(), bit_str(pub_k)].concat());
+            let mut parts = vec![
+                tlv(0xa0, &tlv(0x02, &[0x02])),
+                tlv(0x02, &[0x01]),
+                oid_ed.clone(),
+                name(issuer_cn),
+                validity,
+                name(cn),
+                spki,
+            ];
+            if is_ca {
+                let bc = tlv(0x30, &tlv(0x01, &[0xff]));
+                let ext = tlv(
+                    0x30,
+                    &[
+                        tlv(0x06, &[0x55, 0x1d, 0x13]),
+                        tlv(0x01, &[0xff]),
+                        tlv(0x04, &bc),
+                    ]
+                    .concat(),
+                );
+                parts.push(tlv(0xa3, &tlv(0x30, &ext)));
+            }
+            let tbs = tlv(0x30, &parts.concat());
+            let sig = scheme.sign(&sec, b"cli-test", &tbs).to_bytes();
+            tlv(0x30, &[tbs, oid_ed, bit_str(&sig)].concat())
+        };
+
         let root_pub = scheme.public_key(&sec).encode();
-        let root_der = cert::tests::build_test_cert_der(
-            "RootCA",
-            "RootCA",
-            true,
-            oid_ed,
-            oid_ed,
-            &root_pub,
-            Some(&sec),
-        );
+        let root_der = build_cert("RootCA", "RootCA", true, &root_pub);
         let leaf_sec = Scalar::from_bytes_le_mod_order(&[8u8; 32]);
         let leaf_pub = scheme.public_key(&leaf_sec).encode();
-        let leaf_der = cert::tests::build_test_cert_der(
-            "Leaf",
-            "RootCA",
-            false,
-            oid_ed,
-            oid_ed,
-            &leaf_pub,
-            Some(&sec),
-        );
+        let leaf_der = build_cert("Leaf", "RootCA", false, &leaf_pub);
 
         let dir = std::env::temp_dir();
         let root_path = dir.join("ed25519_cli_root.der");

@@ -351,7 +351,7 @@ pub fn audit_der_batch(ders: &[Vec<u8>]) -> Result<Vec<AuditReport>> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
     use crate::ed25519::Ed25519Scheme;
     use crate::math::Scalar;
@@ -396,7 +396,7 @@ pub(crate) mod tests {
         der_tlv(0x03, &v)
     }
 
-    pub(crate) fn build_test_cert_der(
+    fn build_test_cert_der(
         subject_cn: &str,
         issuer_cn: &str,
         is_ca: bool,
