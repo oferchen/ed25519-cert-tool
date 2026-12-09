@@ -1,3 +1,5 @@
+//! X.509 certificate parsing, Ed25519 chain verification (RFC 8410), and PQC/ECDLP risk auditing.
+
 use crate::curve::ExtendedPoint;
 use crate::ed25519::{Signature, SignatureScheme};
 use crate::error::{CryptoError, Result};
@@ -331,7 +333,12 @@ pub fn audit_der_batch(ders: &[Vec<u8>]) -> Result<Vec<AuditReport>> {
         let handles: Vec<_> = ders
             .chunks(chunk_size)
             .map(|chunk| {
-                s.spawn(move || chunk.iter().map(|d| audit_der(d)).collect::<Result<Vec<_>>>())
+                s.spawn(move || {
+                    chunk
+                        .iter()
+                        .map(|d| audit_der(d))
+                        .collect::<Result<Vec<_>>>()
+                })
             })
             .collect();
 
@@ -373,7 +380,11 @@ pub(crate) mod tests {
     fn der_name(cn: &str) -> Vec<u8> {
         let atv = der_tlv(
             0x30,
-            &[der_tlv(0x06, &[0x55, 0x04, 0x03]), der_tlv(0x0c, cn.as_bytes())].concat(),
+            &[
+                der_tlv(0x06, &[0x55, 0x04, 0x03]),
+                der_tlv(0x0c, cn.as_bytes()),
+            ]
+            .concat(),
         );
         der_tlv(0x30, &der_tlv(0x31, &atv))
     }
@@ -412,7 +423,15 @@ pub(crate) mod tests {
             &[der_oid(pk_oid_bytes), der_bit_string(pub_key_bytes)].concat(),
         );
 
-        let mut tbs_parts = vec![version, serial, sig_alg.clone(), issuer, validity, subject, spki];
+        let mut tbs_parts = vec![
+            version,
+            serial,
+            sig_alg.clone(),
+            issuer,
+            validity,
+            subject,
+            spki,
+        ];
         if is_ca {
             let bc_val = der_tlv(0x30, &der_tlv(0x01, &[0xff]));
             let bc_ext = der_tlv(
@@ -525,7 +544,10 @@ pub(crate) mod tests {
         assert_eq!(report.pk_bits, 256);
 
         // Chain error cases
-        assert!(matches!(verify_chain(&scheme, &[]), Err(CryptoError::EmptyBundle)));
+        assert!(matches!(
+            verify_chain(&scheme, &[]),
+            Err(CryptoError::EmptyBundle)
+        ));
 
         let non_ca_issuer = Ed25519Cert::from_der(&leaf_der).unwrap();
         let leaf2 = Ed25519Cert::from_der(&leaf_der).unwrap();
@@ -605,7 +627,10 @@ pub(crate) mod tests {
         );
         assert!(matches!(
             Ed25519Cert::from_der(&bad_pk_len),
-            Err(CryptoError::InvalidLength { expected: 32, actual: 16 })
+            Err(CryptoError::InvalidLength {
+                expected: 32,
+                actual: 16
+            })
         ));
 
         assert!(matches!(

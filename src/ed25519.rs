@@ -1,3 +1,5 @@
+//! Ed25519 signature generation and zero-inversion cofactored verification (RFC 8032).
+
 use crate::curve::ExtendedPoint;
 use crate::error::Result;
 use crate::math::Scalar;
@@ -75,7 +77,7 @@ impl SignatureScheme for Ed25519Scheme {
         Signature { r: r_point, s }
     }
 
-    /// Zero-inversion cofactored verification: [8]([S]B + [-k]A - R) == O.
+    /// Zero-inversion cofactored verification: `[8]([S]B + [-k]A - R) == O`.
     fn verify(&self, public_key: &ExtendedPoint, message: &[u8], sig: &Signature) -> bool {
         let k = self.challenge(&sig.r, public_key, message);
         let neg_k = k.neg();

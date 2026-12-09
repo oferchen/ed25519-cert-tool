@@ -1,3 +1,5 @@
+//! Command-line interface definitions for `ed25519-cert-tool`.
+
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
@@ -14,7 +16,7 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Commands {
-    /// Run mathematical invariants: B on curve, [l]B == O, RFC 8032 compression round-trip
+    /// Run mathematical invariants: B on curve, `[l]B == O`, RFC 8032 compression round-trip
     ProveMath,
 
     /// Sign a raw payload with a 32-byte secret scalar (hex)

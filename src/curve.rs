@@ -1,3 +1,5 @@
+//! Twisted Edwards Curve25519 (`-x^2 + y^2 = 1 + d*x^2*y^2 mod p`) in extended coordinates.
+
 use crate::error::{CryptoError, Result};
 use crate::math::{FieldElement, Scalar};
 use num_bigint::BigUint;
@@ -174,12 +176,12 @@ impl ExtendedPoint {
         self.scalar_mul_bits(k.bits(), |i| k.bit(i))
     }
 
-    /// Unreduced BigUint scalar multiplication (used for proving [l]B == O).
+    /// Unreduced `BigUint` scalar multiplication (used for proving `[l]B == O`).
     pub fn scalar_mul_biguint(&self, k: &BigUint) -> Self {
         self.scalar_mul_bits(k.bits(), |i| k.bit(i))
     }
 
-    /// 2-bit joint-window Shamir's trick: computes [a]P + [b]Q with 33% fewer additions.
+    /// 2-bit joint-window Shamir's trick: computes `[a]P + [b]Q` with 33% fewer additions.
     pub fn double_scalar_mul(a: &Scalar, p: &Self, b: &Scalar, q: &Self) -> Self {
         let max_bits = a.bits().max(b.bits());
         if max_bits == 0 {

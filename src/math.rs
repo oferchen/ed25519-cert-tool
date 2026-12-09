@@ -1,3 +1,5 @@
+//! Prime-field arithmetic over `F_{2^255 - 19}` in radix-2^51 and scalar arithmetic over `Z_l`.
+
 use crate::error::{CryptoError, Result};
 use num_bigint::BigUint;
 use num_traits::{One, Zero};
@@ -168,7 +170,13 @@ impl FieldElement {
         c[1] += c[0] >> 51;
         c[0] &= mask;
 
-        Self([c[0] as u64, c[1] as u64, c[2] as u64, c[3] as u64, c[4] as u64])
+        Self([
+            c[0] as u64,
+            c[1] as u64,
+            c[2] as u64,
+            c[3] as u64,
+            c[4] as u64,
+        ])
     }
 
     /// Dedicated symmetric squaring mod (2^255 - 19): 15 u128 products instead of 25.
@@ -299,7 +307,12 @@ mod tests {
         assert_eq!(b.square(), b.mul(b));
         assert_eq!(a.add(a.neg()), FieldElement::ZERO);
         assert_eq!(a.sub(b).add(b), a);
-        assert_eq!(FieldElement::ZERO.sub(FieldElement::ONE).add(FieldElement::ONE), FieldElement::ZERO);
+        assert_eq!(
+            FieldElement::ZERO
+                .sub(FieldElement::ONE)
+                .add(FieldElement::ONE),
+            FieldElement::ZERO
+        );
         assert_eq!(a.mul(a.inv()), FieldElement::ONE);
         assert_eq!(FieldElement::ZERO.inv(), FieldElement::ZERO);
         assert!(FieldElement::from_u64(7).is_odd());

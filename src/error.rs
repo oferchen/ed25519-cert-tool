@@ -1,3 +1,5 @@
+//! Error types for field, curve, signature, and X.509 certificate operations.
+
 use thiserror::Error;
 
 #[derive(Debug, Error)]

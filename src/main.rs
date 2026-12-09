@@ -1,3 +1,6 @@
+//! First-principles Ed25519 X.509 certificate verifier, mathematical invariant prover,
+//! and cryptographic risk auditor.
+
 mod cert;
 mod cli;
 mod curve;
