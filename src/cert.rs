@@ -315,6 +315,34 @@ pub fn audit_der(der: &[u8]) -> Result<AuditReport> {
     })
 }
 
+/// Audits a batch of DER-encoded certificates, parallelizing across CPU cores for large bundles.
+pub fn audit_der_batch(ders: &[Vec<u8>]) -> Result<Vec<AuditReport>> {
+    if ders.len() < 8 {
+        return ders.iter().map(|d| audit_der(d)).collect();
+    }
+
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(2)
+        .min(ders.len());
+    let chunk_size = ders.len().div_ceil(threads);
+
+    std::thread::scope(|s| {
+        let handles: Vec<_> = ders
+            .chunks(chunk_size)
+            .map(|chunk| {
+                s.spawn(move || chunk.iter().map(|d| audit_der(d)).collect::<Result<Vec<_>>>())
+            })
+            .collect();
+
+        let mut reports = Vec::with_capacity(ders.len());
+        for handle in handles {
+            reports.extend(handle.join().expect("audit worker panicked")?);
+        }
+        Ok(reports)
+    })
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -780,5 +808,10 @@ pub(crate) mod tests {
                 assert_eq!(h.join().unwrap(), [1, 2, 1, 1]);
             }
         });
+
+        // Exercise parallel audit_der_batch (>= 8 certificates)
+        let large_batch: Vec<Vec<u8>> = mixed.iter().cycle().take(16).cloned().collect();
+        let reports = audit_der_batch(&large_batch).unwrap();
+        assert_eq!(reports.len(), 16);
     }
 }

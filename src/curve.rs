@@ -132,13 +132,39 @@ impl ExtendedPoint {
         }
     }
 
+    /// Fixed 4-bit window scalar multiplication using a 16-entry stack table (0 heap allocations).
     #[inline]
     fn scalar_mul_bits(&self, bits: u64, bit_at: impl Fn(u64) -> bool) -> Self {
+        if bits == 0 {
+            return Self::IDENTITY;
+        }
+        let mut table = [Self::IDENTITY; 16];
+        table[1] = *self;
+        for i in 2..16 {
+            table[i] = if i % 2 == 0 {
+                table[i / 2].double()
+            } else {
+                table[i - 1].add(self)
+            };
+        }
+
+        let num_windows = bits.div_ceil(4);
         let mut acc = Self::IDENTITY;
-        for i in (0..bits).rev() {
-            acc = acc.double();
-            if bit_at(i) {
-                acc = acc.add(self);
+        for w in (0..num_windows).rev() {
+            if w + 1 < num_windows {
+                acc = acc.double().double().double().double();
+            }
+            let base = w * 4;
+            let mut nib = 0usize;
+            for offset in (0..4).rev() {
+                nib <<= 1;
+                let idx = base + offset;
+                if idx < bits && bit_at(idx) {
+                    nib |= 1;
+                }
+            }
+            if nib != 0 {
+                acc = acc.add(&table[nib]);
             }
         }
         acc
@@ -153,19 +179,39 @@ impl ExtendedPoint {
         self.scalar_mul_bits(k.bits(), |i| k.bit(i))
     }
 
-    /// Shamir's trick: computes [a]P + [b]Q with a single doubling loop.
+    /// 2-bit joint-window Shamir's trick: computes [a]P + [b]Q with 33% fewer additions.
     pub fn double_scalar_mul(a: &Scalar, p: &Self, b: &Scalar, q: &Self) -> Self {
-        let pq = p.add(q);
         let max_bits = a.bits().max(b.bits());
-        let mut acc = Self::IDENTITY;
+        if max_bits == 0 {
+            return Self::IDENTITY;
+        }
 
-        for i in (0..max_bits).rev() {
-            acc = acc.double();
-            match (a.bit(i), b.bit(i)) {
-                (true, true) => acc = acc.add(&pq),
-                (true, false) => acc = acc.add(p),
-                (false, true) => acc = acc.add(q),
-                (false, false) => {}
+        let mut table = [Self::IDENTITY; 16];
+        table[1] = *q;
+        table[2] = q.double();
+        table[3] = table[2].add(q);
+        table[4] = *p;
+        table[8] = p.double();
+        table[12] = table[8].add(p);
+        for i in 1..4 {
+            let p_part = table[i << 2];
+            for j in 1..4 {
+                table[(i << 2) | j] = p_part.add(&table[j]);
+            }
+        }
+
+        let num_windows = max_bits.div_ceil(2);
+        let mut acc = Self::IDENTITY;
+        for w in (0..num_windows).rev() {
+            if w + 1 < num_windows {
+                acc = acc.double().double();
+            }
+            let base = w * 2;
+            let ai = ((a.bit(base + 1) as usize) << 1) | (a.bit(base) as usize);
+            let bj = ((b.bit(base + 1) as usize) << 1) | (b.bit(base) as usize);
+            let idx = (ai << 2) | bj;
+            if idx != 0 {
+                acc = acc.add(&table[idx]);
             }
         }
         acc
@@ -268,5 +314,9 @@ mod tests {
         }
         assert!(found_invalid);
         assert!(found_neg_u);
+
+        let zero = Scalar::from_bytes_le_mod_order(&[0u8; 32]);
+        assert!(base.scalar_mul(&zero).is_identity());
+        assert!(ExtendedPoint::double_scalar_mul(&zero, &p, &zero, &q).is_identity());
     }
 }

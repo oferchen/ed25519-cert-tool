@@ -105,8 +105,8 @@ fn run(cli: Cli) -> Result<()> {
 
         Commands::Audit { cert } => {
             let ders = cert::load_der_blocks(&cert)?;
-            for (i, der) in ders.iter().enumerate() {
-                let report = cert::audit_der(der)?;
+            let reports = cert::audit_der_batch(&ders)?;
+            for (i, report) in reports.iter().enumerate() {
                 println!(
                     "[{i}] {} (CA={})\n    issuer:  {}\n    sig:     {} ({})\n    pubkey:  {} ({} bits)\n    tier:    {:?}\n    margins: O(n^1/2)={} bits | O(n^1/3)={} bits | Shor-vulnerable={}\n    note:    {}\n    action:  {}",
                     report.subject,

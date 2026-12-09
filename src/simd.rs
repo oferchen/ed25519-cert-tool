@@ -26,7 +26,12 @@ pub fn active_backend() -> &'static str {
 /// Element-wise limb addition `a[i] + b[i]` for 5 `u64` limbs.
 #[inline(always)]
 pub fn add_limbs_5(a: [u64; 5], b: [u64; 5]) -> [u64; 5] {
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        // SAFETY: NEON is enabled at compile time on this target.
+        return unsafe { neon::add_limbs_5(a, b) };
+    }
+    #[cfg(all(target_arch = "aarch64", not(target_feature = "neon")))]
     {
         if std::arch::is_aarch64_feature_detected!("neon") {
             // SAFETY: NEON availability was verified by `is_aarch64_feature_detected!("neon")`.
@@ -49,7 +54,12 @@ pub fn add_limbs_5(a: [u64; 5], b: [u64; 5]) -> [u64; 5] {
 /// Element-wise limb subtraction `(a[i] + bias[i]) - b[i]` for 5 `u64` limbs.
 #[inline(always)]
 pub fn sub_limbs_5_biased(a: [u64; 5], bias: [u64; 5], b: [u64; 5]) -> [u64; 5] {
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        // SAFETY: NEON is enabled at compile time on this target.
+        return unsafe { neon::sub_limbs_5_biased(a, bias, b) };
+    }
+    #[cfg(all(target_arch = "aarch64", not(target_feature = "neon")))]
     {
         if std::arch::is_aarch64_feature_detected!("neon") {
             // SAFETY: NEON availability was verified by `is_aarch64_feature_detected!("neon")`.
