@@ -13,9 +13,6 @@ jobs:
   test:
     name: Test & Docs (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    permissions:
-      contents: write
-      pull-requests: write
     strategy:
       fail-fast: false
       matrix:
@@ -60,7 +57,7 @@ jobs:
           openssl req -new -x509 -key /tmp/ci-ed25519-ca.key -out /tmp/ci-ed25519-ca.pem \
             -days 365 -subj "/CN=CI-Ed25519-Root-CA" \
             -addext "basicConstraints=critical,CA:TRUE"
-          mkdir -p assets
+          mkdir -p "assets/${{ matrix.os }}"
           {
             echo "=== ed25519-cert-tool CI Verification Report ==="
             echo "Commit: ${GITHUB_SHA}"
@@ -77,43 +74,64 @@ jobs:
             echo ""
             echo "--- audit (OpenSSL Ed25519 X.509) ---"
             ./target/release/ed25519-cert-tool audit --cert /tmp/ci-ed25519-ca.pem
-          } | tee assets/ci-report.txt
+          } | tee "assets/${{ matrix.os }}/ci-report.txt"
 
       - name: Set up Python for graph generation
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      - name: Generate README graphs
+      - name: Generate per-platform README graphs & report image
         run: |
           python -m pip install --upgrade pip pillow
-          python scripts/generate_graphs.py
-          test -s assets/security-margins.png
-          test -s assets/optimization-architecture.png
-          test -s assets/ci-report.png
-          test -s assets/ci-report.txt
+          python scripts/generate_graphs.py --out-dir "assets/${{ matrix.os }}"
+          test -s "assets/${{ matrix.os }}/security-margins.png"
+          test -s "assets/${{ matrix.os }}/optimization-architecture.png"
+          test -s "assets/${{ matrix.os }}/ci-report.png"
+          test -s "assets/${{ matrix.os }}/ci-report.txt"
 
-      - name: Upload generated graph & log artifacts
+      - name: Upload per-platform graph & log artifacts
         uses: actions/upload-artifact@v4
         with:
           name: ci-assets-${{ matrix.os }}
-          path: |
-            assets/*.png
-            assets/ci-report.txt
+          path: assets
 
-      - name: Publish CI-generated assets & open PR from ci-assets
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.os == 'ubuntu-latest'
+  publish-assets:
+    name: Publish Multi-Platform CI Assets
+    needs: [test]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ci-assets-*
+          path: assets
+          merge-multiple: true
+
+      - name: Publish N-platform assets to ci-assets & open PR
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          cp assets/ubuntu-latest/security-margins.png assets/security-margins.png
+          cp assets/ubuntu-latest/optimization-architecture.png assets/optimization-architecture.png
+          cp assets/ubuntu-latest/ci-report.png assets/ci-report.png
+          cp assets/ubuntu-latest/ci-report.txt assets/ci-report.txt
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -B ci-assets
-          git add -f assets/*.png assets/ci-report.txt
-          git commit -m "ci: update generated graphs and Ed25519 verification log (${GITHUB_SHA::7})"
+          git add -f assets/
+          git commit -m "ci: update N-platform graphs and Ed25519 verification logs (${GITHUB_SHA::7})"
           git push --force origin ci-assets
           if ! gh pr list --head ci-assets --base main --state open --json number --jq '.[0].number' | grep -q .; then
             gh pr create --base main --head ci-assets \
               --title "ci: update generated graphs and Ed25519 verification log" \
-              --body "Automated CI update containing generated graphs and verification/audit output from a real OpenSSL Ed25519 X.509 certificate."
+              --body "Automated CI update containing generated graphs and verification/audit output from real OpenSSL Ed25519 X.509 certificates across all matrix platforms."
           fi
