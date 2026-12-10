@@ -1,5 +1,5 @@
 === ed25519-cert-tool CI Verification Report ===
-Commit: 1d6ee521805008e4f50defe009ae90f2e9e661bd
+Commit: 15e94ef1b1594880c3c53e5b80add95475288b22
 Runner: macos-latest
 
 --- OpenSSL Key Generation & X.509 Certificate ---
@@ -7,36 +7,36 @@ OpenSSL 4.1.0 23 Oct 2026 (Library: OpenSSL 4.1.0 23 Oct 2026)
 $ openssl genpkey -algorithm Ed25519 -out /tmp/ci-ed25519-ca.key
 ED25519 Public-Key:
 pub:
-    c4:c1:0f:07:1d:3f:d0:07:67:78:49:9f:af:68:11:44:
-    21:dc:65:39:5a:20:94:36:5b:fb:d9:ac:a4:8a:65:23
+    fb:6c:e5:c5:60:d5:a5:c5:e2:d8:fc:a0:de:6e:a5:c7:
+    f4:e6:36:2b:c3:01:06:a4:c5:ae:b1:ce:f3:52:60:ee
 $ openssl req -new -x509 -key /tmp/ci-ed25519-ca.key -out /tmp/ci-ed25519-ca.pem -days 365 -subj "/CN=CI-Ed25519-Root-CA" -addext "basicConstraints=critical,CA:TRUE"
 Certificate:
     Data:
         Version: 3 (0x2)
         Serial Number:
-            5b:43:b3:3f:ea:0c:a2:50:33:41:bd:24:7f:4e:58:f6:ad:bc:e3:0c
+            5a:d5:05:be:0f:87:99:0c:5d:15:a3:0a:4c:ea:ad:c2:4a:96:ac:17
         Signature Algorithm: ED25519
         Issuer: CN=CI-Ed25519-Root-CA
         Validity
-            Not Before: Dec  9 22:39:22 2026 GMT
-            Not After : Dec  9 22:39:22 2027 GMT
+            Not Before: Dec 10 13:03:51 2026 GMT
+            Not After : Dec 10 13:03:51 2027 GMT
         Subject: CN=CI-Ed25519-Root-CA
         Subject Public Key Info:
             Public Key Algorithm: ED25519
                 ED25519 Public-Key:
                 pub:
-                    c4:c1:0f:07:1d:3f:d0:07:67:78:49:9f:af:68:11:44:
-                    21:dc:65:39:5a:20:94:36:5b:fb:d9:ac:a4:8a:65:23
+                    fb:6c:e5:c5:60:d5:a5:c5:e2:d8:fc:a0:de:6e:a5:c7:
+                    f4:e6:36:2b:c3:01:06:a4:c5:ae:b1:ce:f3:52:60:ee
         X509v3 extensions:
             X509v3 Subject Key Identifier: 
-                E4:12:A9:0D:DF:8D:B2:BF:5B:6B:F4:A5:74:B5:CD:8D:62:E4:7D:37
+                CC:62:7D:41:24:68:31:52:69:73:E3:D5:ED:55:F0:EC:CC:21:A4:F9
             X509v3 Basic Constraints: critical
                 CA:TRUE
     Signature Algorithm: ED25519
     Signature Value:
-        ec:73:c6:f1:c8:90:dd:6d:10:ba:04:37:91:c0:50:a8:f6:fb:f1:32:e5:7d:5b:c8:
-        da:f7:5d:7c:4e:8c:64:7a:11:d5:0d:fd:e0:1c:d4:c3:34:02:ce:a5:0b:b1:2f:81:
-        46:11:48:13:c3:ba:06:54:35:c7:81:c5:3b:20:10:00
+        1b:a3:ef:26:d7:da:de:05:ae:32:eb:d4:83:11:91:4f:b1:34:d9:db:ff:07:80:98:
+        cf:35:e7:41:30:d8:7e:dd:ed:28:e5:90:c8:f8:13:1a:72:80:6c:7a:b9:48:90:c6:
+        e9:f9:72:a2:9c:a8:6e:62:5d:5b:4b:a7:94:56:68:0b
 
 --- prove-math ---
 PASS: B in E(F_p), [l]B == O, and RFC 8032 compression verified (simd=aarch64-neon).
